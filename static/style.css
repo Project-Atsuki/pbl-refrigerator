@@ -7,7 +7,7 @@
 
 /* ===== テーマ変数 ===== */
 :root {
-    --bg: #bfe3d4;            /* ページの地（ミント） */ 
+    --bg: #bfe3d4;            /* ページの地（ミント） */
     --panel: #fffbf0;         /* 扉パネル（クリーム） */
     --panel-edge: #8fc4b2;    /* パネルの下の縁 */
     --surface: #ffffff;       /* カード */
@@ -851,4 +851,26 @@ button:disabled {
 
 .profile-dropdown a:hover {
     background: rgba(128, 128, 128, 0.15);
+}
+
+/* ===== ログインフォーム ===== */
+.login-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;              /* ラベルと入力欄の間 */
+    margin-bottom: 24px;
+}
+
+.login-form input {
+    margin-bottom: 10px;   /* 入力欄どうし・ボタンとの間 */
+}
+
+.login-form button {
+    margin-top: 8px;       /* 立体ボタンの影（4px）ぶんも含めた余白 */
+    margin-bottom: 6px;
+}
+
+/* ログインフォーム下の案内文 */
+.container > p {
+    margin: 12px 0 4px;
 }
