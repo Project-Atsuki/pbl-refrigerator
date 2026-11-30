@@ -234,11 +234,25 @@
 
     <div class="container">
 
-        <div class="topbar">
-            <h1>🥕 冷蔵庫の食材管理</h1>
-            <button type="button" class="theme-toggle" id="theme-toggle"
-                aria-label="ライト/ダークモードを切り替え">🌓</button>
-        </div>
+       <div class="topbar">
+    <h1>🥕 冷蔵庫の食材管理</h1>
+
+    <div class="topbar-right">
+        <details class="profile-menu">
+            <summary>
+                👤 {{ user_id }}
+            </summary>
+
+            <div class="profile-dropdown">
+                <p>ログイン中：{{ user_id }}</p>
+                <a href="/logout">ログアウト</a>
+            </div>
+        </details>
+
+        <button type="button" class="theme-toggle" id="theme-toggle"
+            aria-label="ライト/ダークモードを切り替え">🌓</button>
+    </div>
+</div>
 
         <!-- ===== メッセージ表示（画像読み取り結果など） ===== -->
         {% with messages = get_flashed_messages(with_categories=true) %}
@@ -722,3 +736,4 @@
 
 </body>
 </html>
+
