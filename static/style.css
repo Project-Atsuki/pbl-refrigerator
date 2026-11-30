@@ -797,3 +797,58 @@ button:disabled {
     box-shadow: none;
     width: auto;
 }
+/* ヘッダー右側 */
+.topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+/* プロフィールメニュー */
+.profile-menu {
+    position: relative;
+}
+
+/* ユーザーIDの表示部分 */
+.profile-menu summary {
+    cursor: pointer;
+    list-style: none;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--card-bg, #f0f0f0);
+    font-size: 14px;
+}
+
+/* ブラウザ標準の三角マークを消す */
+.profile-menu summary::-webkit-details-marker {
+    display: none;
+}
+
+/* 開いたときのメニュー */
+.profile-dropdown {
+    position: absolute;
+    top: calc(100% + 8px);
+    right: 0;
+    min-width: 160px;
+    padding: 12px;
+    border-radius: 10px;
+    background: var(--card-bg, #ffffff);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    z-index: 100;
+}
+
+.profile-dropdown p {
+    margin: 4px 0 12px;
+    font-size: 13px;
+}
+
+.profile-dropdown a {
+    display: block;
+    padding: 8px;
+    border-radius: 6px;
+    text-decoration: none;
+}
+
+.profile-dropdown a:hover {
+    background: rgba(128, 128, 128, 0.15);
+}
