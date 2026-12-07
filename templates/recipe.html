@@ -256,6 +256,18 @@
             }
         }
     </style>
+    {% if not history_view|default(false) and not no_ingredients|default(false) %}
+    <!-- APIキーが未設定なら、トップ画面（キー入力モーダル）へ案内する -->
+    <script>
+        (function () {
+            try {
+                if (!sessionStorage.getItem("gemini_api_key")) {
+                    location.replace("/?need_key=missing");
+                }
+            } catch (e) { }
+        })();
+    </script>
+    {% endif %}
 </head>
 <body>
     <div class="container">
@@ -345,43 +357,51 @@
                 トップ画面で食材を登録してから、もう一度お試しください。
             </p>
 
-            {% elif error %}
-
-            <h2>提案できませんでした</h2>
-            <p class="recipe-message">{{ error }}</p>
-
-            <div class="recipe-actions">
-                <a href="/recipe">
-                    <button type="button">🔄 もう一度提案する</button>
-                </a>
-            </div>
-
             {% else %}
 
-            <h2>気になる料理を選んでください</h2>
-            <p class="recipe-note">
-                タップすると、材料と作り方を表示します。
-            </p>
+            <!-- 料理名の提案は、sessionStorage のAPIキーを付けて画面側から取得する -->
+            <div id="suggest-loading" class="recipe-message" role="status" aria-live="polite">
+                <div class="mini-spinner" style="margin: 0 auto 10px;"></div>
+                AIが料理を考えています…
+            </div>
 
-            <div class="candidate-list">
-                {% for s in suggestions %}
-                <div class="candidate" data-name="{{ s.name }}">
+            <div id="suggest-error" hidden>
+                <h2>提案できませんでした</h2>
+                <p class="recipe-message" id="suggest-error-text"></p>
 
-                    <button type="button" class="candidate-head"
-                            id="cand-head-{{ loop.index }}"
-                            aria-expanded="false"
-                            aria-controls="cand-panel-{{ loop.index }}">
+                <div class="recipe-actions">
+                    <a href="/?need_key=invalid" id="suggest-key-link" hidden>
+                        <button type="button" class="btn-secondary">🔑 APIキーを設定する</button>
+                    </a>
+                    <button type="button" id="suggest-retry">🔄 もう一度提案する</button>
+                </div>
+            </div>
+
+            <div id="suggest-ready" hidden>
+                <h2>気になる料理を選んでください</h2>
+                <p class="recipe-note">
+                    タップすると、材料と作り方を表示します。
+                </p>
+
+                <div class="candidate-list" id="candidate-list"></div>
+
+                <p class="recipe-note">
+                    保存したレシピは、履歴画面から評価できます。
+                </p>
+            </div>
+
+            <template id="candidate-template">
+                <div class="candidate">
+
+                    <button type="button" class="candidate-head" aria-expanded="false">
                         <span class="candidate-main">
-                            <span class="candidate-name">{{ s.name }}</span>
-                            {% if s.summary %}
-                            <span class="candidate-summary">{{ s.summary }}</span>
-                            {% endif %}
+                            <span class="candidate-name"></span>
+                            <span class="candidate-summary" hidden></span>
                         </span>
                         <span class="candidate-chevron" aria-hidden="true">▼</span>
                     </button>
 
-                    <div class="candidate-panel" id="cand-panel-{{ loop.index }}"
-                         role="region" aria-labelledby="cand-head-{{ loop.index }}">
+                    <div class="candidate-panel" role="region">
                         <div class="candidate-inner">
                             <div class="candidate-body">
 
@@ -414,12 +434,7 @@
                     </div>
 
                 </div>
-                {% endfor %}
-            </div>
-
-            <p class="recipe-note">
-                保存したレシピは、履歴画面から評価できます。
-            </p>
+            </template>
 
             {% endif %}
 
@@ -455,9 +470,20 @@
         })();
 
         (function () {
-            var cards = document.querySelectorAll(".candidate");
+            var PERSONA = {{ current_persona | tojson }};
+            var SUGGEST_URL = {{ url_for('recipe_suggestions') | tojson }};
             var DETAIL_URL = "{{ url_for('recipe_detail') }}";
             var USE_URL = "{{ url_for('use') }}";
+
+            // APIキーはブラウザの sessionStorage に保持（サーバーには保存されない）。
+            // AIを使うリクエストのたびに、ヘッダー X-User-Api-Key で渡す。
+            function getApiKey() {
+                try {
+                    return sessionStorage.getItem("gemini_api_key") || "";
+                } catch (e) {
+                    return "";
+                }
+            }
 
             // 分数表記（½ など）を半角の「 1/2」に直してから、全角→半角に正規化する
             var VULGAR = { "½": " 1/2", "⅓": " 1/3", "⅔": " 2/3", "¼": " 1/4", "¾": " 3/4" };
@@ -504,7 +530,7 @@
                 return { data: formData, count: count };
             }
 
-            cards.forEach(function (card) {
+            function initCard(card) {
                 var head = card.querySelector(".candidate-head");
                 var loading = card.querySelector(".candidate-loading");
                 var errorBox = card.querySelector(".candidate-error");
@@ -539,10 +565,13 @@
 
                     fetch(DETAIL_URL, {
                         method: "POST",
-                        headers: { "Content-Type": "application/json" },
+                        headers: {
+                            "Content-Type": "application/json",
+                            "X-User-Api-Key": getApiKey()
+                        },
                         body: JSON.stringify({ 
                             name: card.dataset.name,
-                            persona: "{{ current_persona }}"  /* 👈 ここに現在のペルソナを追加しました */
+                            persona: PERSONA
                         })
                     })
                         .then(function (res) {
@@ -551,6 +580,11 @@
                             });
                         })
                         .then(function (result) {
+                            if (result.data && result.data.code === "login_required") {
+                                location.href = "/login";
+                                return;
+                            }
+
                             if (!result.ok || !result.data.detail) {
                                 showError(result.data.error || "取得に失敗しました。");
                                 return;
@@ -617,7 +651,106 @@
                         b.disabled = true;
                     }, 0);
                 });
-            });
+            }
+
+            // ---------- 料理名の提案（APIキーを付けて取得 → 描画） ----------
+            var loadingEl = document.getElementById("suggest-loading");
+            var errorEl = document.getElementById("suggest-error");
+            var errorTextEl = document.getElementById("suggest-error-text");
+            var keyLinkEl = document.getElementById("suggest-key-link");
+            var retryEl = document.getElementById("suggest-retry");
+            var readyEl = document.getElementById("suggest-ready");
+            var listEl = document.getElementById("candidate-list");
+            var templateEl = document.getElementById("candidate-template");
+
+            function showSuggestError(data) {
+                var code = data && data.code;
+
+                loadingEl.hidden = true;
+                readyEl.hidden = true;
+                errorTextEl.textContent =
+                    (data && data.error) || "料理名の提案に失敗しました。もう一度お試しください。";
+
+                // キー関係のエラーのときは、キー設定画面への導線を出す
+                keyLinkEl.hidden = !(code === "invalid_api_key" || code === "missing_api_key");
+                keyLinkEl.href = "/?need_key=" + (code === "missing_api_key" ? "missing" : "invalid");
+
+                errorEl.hidden = false;
+            }
+
+            function renderSuggestions(suggestions) {
+                listEl.textContent = "";
+
+                suggestions.forEach(function (s, i) {
+                    var n = i + 1;
+                    var card = templateEl.content.firstElementChild.cloneNode(true);
+                    var head = card.querySelector(".candidate-head");
+                    var panel = card.querySelector(".candidate-panel");
+                    var summary = card.querySelector(".candidate-summary");
+
+                    card.dataset.name = s.name;
+                    card.querySelector(".candidate-name").textContent = s.name;
+
+                    if (s.summary) {
+                        summary.textContent = s.summary;
+                        summary.hidden = false;
+                    }
+
+                    head.id = "cand-head-" + n;
+                    head.setAttribute("aria-controls", "cand-panel-" + n);
+                    panel.id = "cand-panel-" + n;
+                    panel.setAttribute("aria-labelledby", "cand-head-" + n);
+
+                    listEl.appendChild(card);
+                    initCard(card);
+                });
+
+                loadingEl.hidden = true;
+                errorEl.hidden = true;
+                readyEl.hidden = false;
+            }
+
+            function loadSuggestions() {
+                loadingEl.hidden = false;
+                errorEl.hidden = true;
+                readyEl.hidden = true;
+
+                fetch(SUGGEST_URL, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        "X-User-Api-Key": getApiKey()
+                    },
+                    body: JSON.stringify({ persona: PERSONA })
+                })
+                    .then(function (res) {
+                        return res.json().then(function (data) {
+                            return { ok: res.ok, data: data };
+                        });
+                    })
+                    .then(function (result) {
+                        if (result.data && result.data.code === "login_required") {
+                            location.href = "/login";
+                            return;
+                        }
+
+                        if (!result.ok || !result.data.suggestions || !result.data.suggestions.length) {
+                            showSuggestError(result.data);
+                            return;
+                        }
+
+                        renderSuggestions(result.data.suggestions);
+                    })
+                    .catch(function () {
+                        showSuggestError({ error: "通信に失敗しました。もう一度お試しください。" });
+                    });
+            }
+
+            // 提案エリアがある画面（履歴表示や食材なしの画面では無い）だけ実行
+            if (loadingEl && templateEl) {
+                retryEl.addEventListener("click", loadSuggestions);
+                loadSuggestions();
+            }
 
             window.addEventListener("pageshow", function (e) {
                 if (e.persisted) {
