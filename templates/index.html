@@ -12,7 +12,6 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
     <link rel="icon" href="{{ url_for('static', filename='favicon.png') }}">
 
-    {% if not has_api_key %}
     <!-- ===== APIキー入力モーダル用CSS ===== -->
     <style>
         .api-modal {
@@ -217,8 +216,45 @@
                 animation: none;
             }
         }
+
+        /* --- ブラウザ内保持方式で追加したスタイル --- */
+        .api-modal[hidden] {
+            display: none;
+        }
+
+        .api-modal-notice {
+            margin: 12px 0 0;
+            padding: 8px 12px;
+            border-radius: 10px;
+            background: var(--m-field);
+            color: var(--m-text);
+            font-size: 13px;
+        }
+
+        .api-modal-actions .api-clear {
+            color: var(--m-error);
+        }
+
+        .profile-key-status {
+            margin: 6px 0;
+            font-size: 13px;
+        }
+
+        .profile-dropdown .profile-key-btn {
+            display: inline;
+            padding: 0;
+            margin: 0 0 6px;
+            border: none;
+            border-radius: 0;
+            background: none;
+            box-shadow: none;
+            color: inherit;
+            font: inherit;
+            font-weight: inherit;
+            text-decoration: underline;
+            cursor: pointer;
+        }
     </style>
-    {% endif %}
 
     <script>
         (function () {
@@ -230,7 +266,7 @@
     </script>
 </head>
 
-<body{% if not has_api_key %} class="api-modal-open"{% endif %}>
+<body>
 
     <div class="container">
 
@@ -245,6 +281,13 @@
 
             <div class="profile-dropdown">
                 <p>ログイン中：{{ user_id }}</p>
+                <p class="profile-key-status">
+                    🔑 APIキー：<span id="key-status">確認中</span>
+                </p>
+                <button type="button" class="profile-key-btn" id="api-key-open">
+                    APIキーの設定・変更
+                </button>
+                <br>
                 <a href="/logout">ログアウト</a>
             </div>
         </details>
@@ -331,7 +374,8 @@
             </form>
 
             <h3 class="upload-title">カメラ・レシートから登録</h3>
-            <form action="/upload" method="POST" enctype="multipart/form-data" class="upload-form">
+            <form action="/upload" method="POST" enctype="multipart/form-data" class="upload-form" id="upload-form">
+                <input type="hidden" name="api_key" id="upload-api-key" value="">
                 <input type="file" name="image" accept="image/*" capture="environment" required>
                 <button type="submit">読み取って登録</button>
             </form>
@@ -444,8 +488,8 @@
         <div>AIがレシピを考えています…</div>
     </div>
 
-    {% if not has_api_key %}
-    <div class="api-modal" id="api-modal">
+    <!-- ===== APIキー入力モーダル（キーはこのタブの sessionStorage にだけ保持） ===== -->
+    <div class="api-modal" id="api-modal" hidden>
         <div class="api-modal-card" role="dialog" aria-modal="true"
             aria-labelledby="api-modal-title">
 
@@ -453,25 +497,24 @@
             <h2 id="api-modal-title">Gemini APIキーを設定</h2>
             <p>
                 レシピの提案やラベルの読み取りにはGemini APIキーが必要です。
-                入力したキーはこのアプリのサーバー内（api.txt）に保存されます。
+                入力したキーは、このブラウザの<b>タブの中だけ</b>に保持され、タブを閉じると消えます。
+                サーバーには保存されません（AIを使うたびに、その場で使うためだけに送信されます）。
             </p>
 
-            <form action="/save_api_key" method="POST" id="api-key-form">
+            <p class="api-modal-notice" id="api-modal-notice" hidden></p>
+
+            <form id="api-key-form" novalidate>
                 <label for="api-key-input">APIキー</label>
 
                 <div class="api-key-field">
-                    <input type="password" id="api-key-input" name="api_key"
+                    <input type="password" id="api-key-input"
                         autocomplete="off" spellcheck="false"
-                        placeholder="AIza..." required>
+                        placeholder="キーを貼り付け">
                     <button type="button" class="api-key-toggle" id="api-key-toggle"
                         aria-label="APIキーの表示/非表示を切り替え">表示</button>
                 </div>
 
-                {% if api_key_error %}
-                <div class="api-modal-error" role="alert">
-                    APIキーが空です。キーを入力してください。
-                </div>
-                {% endif %}
+                <div class="api-modal-error" id="api-modal-error" role="alert" hidden></div>
 
                 <p class="api-modal-help">
                     キーは
@@ -485,6 +528,9 @@
                     <button type="button" class="api-later" id="api-later">
                         あとで設定する
                     </button>
+                    <button type="button" class="api-later api-clear" id="api-clear" hidden>
+                        保存したキーを消去
+                    </button>
                 </div>
             </form>
 
@@ -493,10 +539,74 @@
 
     <script>
         (function () {
+            var KEY_NAME = "gemini_api_key";
+            // 印字可能なASCIIのみ（ヘッダーに載せられる文字）・20〜300文字
+            var KEY_RE = /^[\x21-\x7E]{20,300}$/;
+
             var modal = document.getElementById("api-modal");
+            var form = document.getElementById("api-key-form");
             var input = document.getElementById("api-key-input");
             var toggle = document.getElementById("api-key-toggle");
             var later = document.getElementById("api-later");
+            var clearBtn = document.getElementById("api-clear");
+            var errorBox = document.getElementById("api-modal-error");
+            var notice = document.getElementById("api-modal-notice");
+            var statusEl = document.getElementById("key-status");
+            var openBtn = document.getElementById("api-key-open");
+            var uploadForm = document.getElementById("upload-form");
+            var uploadKey = document.getElementById("upload-api-key");
+
+            function getKey() {
+                try { return sessionStorage.getItem(KEY_NAME) || ""; }
+                catch (e) { return ""; }
+            }
+
+            function setKey(value) {
+                try { sessionStorage.setItem(KEY_NAME, value); return true; }
+                catch (e) { return false; }
+            }
+
+            function removeKey() {
+                try { sessionStorage.removeItem(KEY_NAME); } catch (e) { }
+            }
+
+            function refresh() {
+                var has = !!getKey();
+
+                if (statusEl) {
+                    statusEl.textContent = has ? "設定済み（このタブ内のみ）" : "未設定";
+                }
+
+                clearBtn.hidden = !has;
+                later.textContent = has ? "閉じる" : "あとで設定する";
+            }
+
+            function showError(message) {
+                errorBox.textContent = message;
+                errorBox.hidden = false;
+            }
+
+            function openModal(message) {
+                notice.textContent = message || "";
+                notice.hidden = !message;
+                errorBox.hidden = true;
+
+                input.value = "";
+                input.type = "password";
+                toggle.textContent = "表示";
+
+                refresh();
+
+                modal.hidden = false;
+                document.body.classList.add("api-modal-open");
+                input.focus();
+            }
+
+            function closeModal() {
+                modal.hidden = true;
+                input.value = "";
+                document.body.classList.remove("api-modal-open");
+            }
 
             toggle.addEventListener("click", function () {
                 var show = input.type === "password";
@@ -504,21 +614,90 @@
                 toggle.textContent = show ? "隠す" : "表示";
             });
 
-            function closeModal() {
-                modal.style.display = "none";
-                document.body.classList.remove("api-modal-open");
-            }
+            form.addEventListener("submit", function (e) {
+                e.preventDefault();
+
+                var key = input.value.trim();
+
+                if (!key) {
+                    showError("APIキーを入力してください。");
+                    return;
+                }
+
+                if (!KEY_RE.test(key)) {
+                    showError("APIキーの形式が正しくないようです。空白や全角文字が混ざっていないか確認してください。");
+                    return;
+                }
+
+                if (!setKey(key)) {
+                    showError("このブラウザではキーを保持できません（プライベートモードなど）。");
+                    return;
+                }
+
+                closeModal();
+                refresh();
+            });
+
+            clearBtn.addEventListener("click", function () {
+                removeKey();
+                closeModal();
+                refresh();
+            });
 
             later.addEventListener("click", closeModal);
 
+            if (openBtn) {
+                openBtn.addEventListener("click", function () {
+                    var menu = openBtn.closest("details");
+                    if (menu) menu.removeAttribute("open");
+                    openModal("");
+                });
+            }
+
             document.addEventListener("keydown", function (e) {
-                if (e.key === "Escape") closeModal();
+                if (e.key === "Escape" && !modal.hidden) closeModal();
             });
 
-            input.focus();
+            // 画像アップロード：送信の直前にだけ、キーを hidden に入れて一緒に送る
+            if (uploadForm && uploadKey) {
+                uploadForm.addEventListener("submit", function (e) {
+                    var key = getKey();
+
+                    if (!key) {
+                        e.preventDefault();
+                        openModal("画像の読み取りにはAPIキーが必要です。");
+                        return;
+                    }
+
+                    uploadKey.value = key;
+                });
+
+                // 戻るボタンで復元されたときに、キーがフォームに残らないようにする
+                window.addEventListener("pageshow", function () {
+                    uploadKey.value = "";
+                    refresh();
+                });
+            }
+
+            // ---------- 初期表示 ----------
+            // 他の画面から「キーが必要」と案内されて来たときは、その理由を表示する
+            var need = new URLSearchParams(location.search).get("need_key");
+
+            if (need) {
+                history.replaceState(null, "", location.pathname);
+            }
+
+            refresh();
+
+            if (need === "invalid") {
+                openModal("保存されているキーが無効のようです。もう一度入力してください。");
+            } else if (need === "missing") {
+                openModal("この機能を使うにはAPIキーが必要です。");
+            } else if (!getKey()) {
+                openModal("");
+            }
         })();
     </script>
-    {% endif %}
 
     <script>
         (function () {
