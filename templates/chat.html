@@ -385,16 +385,6 @@
             }
         }
     </style>
-    <!-- APIキーが未設定なら、トップ画面（キー入力モーダル）へ案内する -->
-    <script>
-        (function () {
-            try {
-                if (!sessionStorage.getItem("gemini_api_key")) {
-                    location.replace("/?need_key=missing");
-                }
-            } catch (e) { }
-        })();
-    </script>
 </head>
 
 <body>
@@ -478,16 +468,6 @@
             var USE_URL = "/use";
             // 「/feedback/0」の末尾の 0 をレシピIDに置き換えて使う
             var FEEDBACK_URL_TEMPLATE = {{ url_for('feedback', recipe_id=0) | tojson }};
-
-            // APIキーはブラウザの sessionStorage に保持（サーバーには保存されない）。
-            // AIを使うリクエストのたびに、ヘッダー X-User-Api-Key で渡す。
-            function getApiKey() {
-                try {
-                    return sessionStorage.getItem("gemini_api_key") || "";
-                } catch (e) {
-                    return "";
-                }
-            }
 
             // 画像が無いときの代わりの絵文字
             var EMOJI = {
@@ -853,10 +833,7 @@
 
                     fetch(DETAIL_URL, {
                         method: "POST",
-                        headers: {
-                            "Content-Type": "application/json",
-                            "X-User-Api-Key": getApiKey()
-                        },
+                        headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({ name: suggestion.name, persona: CHARACTER_ID })
                     })
                         .then(function (res) {
@@ -865,11 +842,6 @@
                             });
                         })
                         .then(function (result) {
-                            if (result.data && result.data.code === "login_required") {
-                                location.href = "/login";
-                                return;
-                            }
-
                             if (!result.ok || !result.data.detail) {
                                 state = "";
                                 showStatus(result.data.error || "取得に失敗しました。", true);
@@ -1008,10 +980,7 @@
 
                 fetch(CHAT_URL, {
                     method: "POST",
-                    headers: {
-                            "Content-Type": "application/json",
-                            "X-User-Api-Key": getApiKey()
-                        },
+                    headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ message: text, history: history })
                 })
                     .then(function (res) {
@@ -1020,11 +989,6 @@
                         });
                     })
                     .then(function (result) {
-                        if (result.data && result.data.code === "login_required") {
-                            location.href = "/login";
-                            return;
-                        }
-
                         if (!result.ok || !result.data.reply) {
                             throw new Error(result.data.error || "failed");
                         }
