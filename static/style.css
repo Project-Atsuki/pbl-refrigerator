@@ -813,10 +813,13 @@ button:disabled {
 .profile-menu summary {
     cursor: pointer;
     list-style: none;
-    padding: 8px 12px;
-    border-radius: 8px;
-    background: var(--card-bg, #f0f0f0);
+    padding: 8px 14px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    color: var(--ink);
+    border: 2px solid var(--ink);
     font-size: 14px;
+    font-weight: 800;
 }
 
 /* ブラウザ標準の三角マークを消す */
@@ -832,8 +835,10 @@ button:disabled {
     min-width: 160px;
     padding: 12px;
     border-radius: 10px;
-    background: var(--card-bg, #ffffff);
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    background: var(--surface);
+    color: var(--ink);
+    border: 2px solid var(--line);
+    box-shadow: var(--shadow);
     z-index: 100;
 }
 
@@ -847,10 +852,11 @@ button:disabled {
     padding: 8px;
     border-radius: 6px;
     text-decoration: none;
+    color: var(--ink);
 }
 
 .profile-dropdown a:hover {
-    background: rgba(128, 128, 128, 0.15);
+    background: var(--accent-soft);
 }
 
 /* ===== ログインフォーム ===== */
