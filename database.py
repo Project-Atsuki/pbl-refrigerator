@@ -1,79 +1,106 @@
-
 import os
 import re
-import sqlite3
+import libsql_client
 from werkzeug.security import generate_password_hash, check_password_hash
 
-# データベースファイルは database.py と同じフォルダに作る
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "PBL.db")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+TURSO_CONFIG_PATH = os.path.join(BASE_DIR, "turso.txt")
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
-    user_id TEXT PRIMARY KEY,
-    password_hash TEXT NOT NULL,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
 
-CREATE TABLE IF NOT EXISTS ingredients (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    quantity INTEGER NOT NULL,
-    unit TEXT NOT NULL,
-    expiry_date TEXT NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(user_id)
-);
+def _load_turso_credentials():
+    # 1. Renderなどの環境変数があれば優先して使う
+    url = os.getenv("TURSO_DATABASE_URL", "").strip()
+    token = os.getenv("TURSO_AUTH_TOKEN", "").strip()
+    if url and token:
+        return url, token
 
-CREATE TABLE IF NOT EXISTS recipes (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id TEXT NOT NULL,
-    recipe_text TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (user_id) REFERENCES users(user_id)
-);
+    # 2. ローカルの turso.txt から読み込む（1行目: URL, 2行目: Token）
+    if os.path.exists(TURSO_CONFIG_PATH):
+        with open(TURSO_CONFIG_PATH, "r", encoding="utf-8") as f:
+            lines = [line.strip() for line in f if line.strip()]
+            if len(lines) >= 2:
+                return lines[0], lines[1]
 
-CREATE TABLE IF NOT EXISTS recipe_feedback (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    recipe_id INTEGER NOT NULL,
-    rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
-    created_at TEXT NOT NULL,
-    FOREIGN KEY (recipe_id) REFERENCES recipes(id)
-);
+    raise RuntimeError("Tursoの接続情報が見つかりません。turso.txt または環境変数を設定してください。")
 
-CREATE TABLE IF NOT EXISTS shopping_list (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    name TEXT NOT NULL,
-    quantity TEXT DEFAULT '',
-    is_checked INTEGER DEFAULT 0,
-    created_at TEXT NOT NULL
-);
-"""
+
+SCHEMA_STATEMENTS = [
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        user_id TEXT PRIMARY KEY,
+        password_hash TEXT NOT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS ingredients (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        quantity INTEGER NOT NULL,
+        unit TEXT NOT NULL,
+        expiry_date TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(user_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS recipes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        recipe_text TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (user_id) REFERENCES users(user_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS recipe_feedback (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        recipe_id INTEGER NOT NULL,
+        rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (recipe_id) REFERENCES recipes(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS shopping_list (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        quantity TEXT DEFAULT '',
+        is_checked INTEGER DEFAULT 0,
+        created_at TEXT NOT NULL
+    )
+    """
+]
 
 _initialized = False
 
 
+def _get_client():
+    url, token = _load_turso_credentials()
+    # https:// に変換して同期クライアントで安定接続する
+    if url.startswith("libsql://"):
+        url = url.replace("libsql://", "https://", 1)
+    return libsql_client.create_client_sync(url=url, auth_token=token)
+
+
 def init_db():
     global _initialized
-
-    conn = sqlite3.connect(DB_PATH)
-
+    client = _get_client()
     try:
-        conn.execute("PRAGMA foreign_keys = ON")
-        conn.executescript(SCHEMA)
-        conn.commit()
+        client.execute("PRAGMA foreign_keys = ON")
+        for stmt in SCHEMA_STATEMENTS:
+            client.execute(stmt)
     finally:
-        conn.close()
-
+        client.close()
     _initialized = True
 
 
 def _connect():
-    if not _initialized or not os.path.exists(DB_PATH):
+    if not _initialized:
         init_db()
-
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
+    client = _get_client()
+    client.execute("PRAGMA foreign_keys = ON")
+    return client
 
 
 # ---------------------------------------------------------------
@@ -81,47 +108,34 @@ def _connect():
 # ---------------------------------------------------------------
 
 def create_user(user_id, password):
-    conn = _connect()
-    cursor = conn.cursor()
-
+    client = _connect()
     try:
         password_hash = generate_password_hash(password)
-
-        cursor.execute("""
-            INSERT INTO users (user_id, password_hash)
-            VALUES (?, ?)
-        """, (user_id, password_hash))
-
-        conn.commit()
+        client.execute(
+            "INSERT INTO users (user_id, password_hash) VALUES (?, ?)",
+            [user_id, password_hash]
+        )
         return True
-
-    except sqlite3.IntegrityError:
-        return False
-
+    except Exception as e:
+        if "UNIQUE constraint failed" in str(e) or "IntegrityError" in str(e):
+            return False
+        raise
     finally:
-        conn.close()
+        client.close()
 
 
 def verify_user(user_id, password):
-    conn = _connect()
-    cursor = conn.cursor()
-
+    client = _connect()
     try:
-        cursor.execute("""
-            SELECT password_hash
-            FROM users
-            WHERE user_id = ?
-        """, (user_id,))
-
-        result = cursor.fetchone()
-
-        if result is None:
+        rs = client.execute(
+            "SELECT password_hash FROM users WHERE user_id = ?",
+            [user_id]
+        )
+        if not rs.rows:
             return False
-
-        return check_password_hash(result[0], password)
-
+        return check_password_hash(rs.rows[0][0], password)
     finally:
-        conn.close()
+        client.close()
 
 
 # ---------------------------------------------------------------
@@ -129,185 +143,158 @@ def verify_user(user_id, password):
 # ---------------------------------------------------------------
 
 def get_ingredients(user_id):
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT id, name, quantity, unit, expiry_date
-        FROM ingredients
-        WHERE user_id = ?
-    """, (user_id,))
-
-    result = cursor.fetchall()
-    conn.close()
-    return result
+    client = _connect()
+    try:
+        rs = client.execute(
+            """
+            SELECT id, name, quantity, unit, expiry_date
+            FROM ingredients
+            WHERE user_id = ?
+            """,
+            [user_id]
+        )
+        return [tuple(row) for row in rs.rows]
+    finally:
+        client.close()
 
 
 def add_ingredient(user_id, name, quantity, unit, expiry_date):
-    conn = _connect()
-    cursor = conn.cursor()
-
+    client = _connect()
     try:
-        cursor.execute("""
+        rs = client.execute(
+            """
             SELECT id, quantity
             FROM ingredients
             WHERE user_id = ?
             AND name = ?
             AND expiry_date = ?
             AND unit = ?
-        """, (user_id, name, expiry_date, unit))
+            """,
+            [user_id, name, expiry_date, unit]
+        )
 
-        existing = cursor.fetchone()
-
-        if existing:
-            cursor.execute("""
+        if rs.rows:
+            existing = rs.rows[0]
+            client.execute(
+                """
                 UPDATE ingredients
                 SET quantity = ?
                 WHERE id = ?
                 AND user_id = ?
-            """, (existing[1] + quantity, existing[0], user_id))
+                """,
+                [existing[1] + quantity, existing[0], user_id]
+            )
         else:
-            cursor.execute("""
+            client.execute(
+                """
                 INSERT INTO ingredients
                 (user_id, name, quantity, unit, expiry_date)
                 VALUES (?, ?, ?, ?, ?)
-            """, (user_id, name, quantity, unit, expiry_date))
-
-        conn.commit()
-
+                """,
+                [user_id, name, quantity, unit, expiry_date]
+            )
     finally:
-        conn.close()
+        client.close()
 
 
 def delete_ingredient(user_id, ingredient_id):
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        DELETE FROM ingredients
-        WHERE id = ?
-        AND user_id = ?
-    """, (ingredient_id, user_id))
-
-    conn.commit()
-    conn.close()
+    client = _connect()
+    try:
+        client.execute(
+            "DELETE FROM ingredients WHERE id = ? AND user_id = ?",
+            [ingredient_id, user_id]
+        )
+    finally:
+        client.close()
 
 
 def update_ingredient_quantity(user_id, ingredient_id, new_quantity):
-    conn = _connect()
-    cursor = conn.cursor()
-
-    if new_quantity <= 0:
-        cursor.execute("""
-            DELETE FROM ingredients
-            WHERE id = ?
-            AND user_id = ?
-        """, (ingredient_id, user_id))
-    else:
-        cursor.execute("""
-            UPDATE ingredients
-            SET quantity = ?
-            WHERE id = ?
-            AND user_id = ?
-        """, (new_quantity, ingredient_id, user_id))
-
-    conn.commit()
-    conn.close()
+    client = _connect()
+    try:
+        if new_quantity <= 0:
+            client.execute(
+                "DELETE FROM ingredients WHERE id = ? AND user_id = ?",
+                [ingredient_id, user_id]
+            )
+        else:
+            client.execute(
+                "UPDATE ingredients SET quantity = ? WHERE id = ? AND user_id = ?",
+                [new_quantity, ingredient_id, user_id]
+            )
+    finally:
+        client.close()
 
 
 def increase_ingredient(user_id, ingredient_id, amount):
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        UPDATE ingredients
-        SET quantity = quantity + ?
-        WHERE id = ?
-        AND user_id = ?
-    """, (amount, ingredient_id, user_id))
-
-    conn.commit()
-    conn.close()
+    client = _connect()
+    try:
+        client.execute(
+            "UPDATE ingredients SET quantity = quantity + ? WHERE id = ? AND user_id = ?",
+            [amount, ingredient_id, user_id]
+        )
+    finally:
+        client.close()
 
 
 def consume_ingredient(user_id, ingredient_id, amount=1):
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT quantity
-        FROM ingredients
-        WHERE id = ?
-        AND user_id = ?
-    """, (ingredient_id, user_id))
-
-    result = cursor.fetchone()
-
-    if result:
-        new_quantity = round(result[0] - amount, 2)
-
-        if new_quantity <= 0:
-            cursor.execute("""
-                DELETE FROM ingredients
-                WHERE id = ?
-                AND user_id = ?
-            """, (ingredient_id, user_id))
-        else:
-            cursor.execute("""
-                UPDATE ingredients
-                SET quantity = ?
-                WHERE id = ?
-                AND user_id = ?
-            """, (new_quantity, ingredient_id, user_id))
-
-    conn.commit()
-    conn.close()
+    client = _connect()
+    try:
+        rs = client.execute(
+            "SELECT quantity FROM ingredients WHERE id = ? AND user_id = ?",
+            [ingredient_id, user_id]
+        )
+        if rs.rows:
+            new_quantity = round(rs.rows[0][0] - amount, 2)
+            if new_quantity <= 0:
+                client.execute(
+                    "DELETE FROM ingredients WHERE id = ? AND user_id = ?",
+                    [ingredient_id, user_id]
+                )
+            else:
+                client.execute(
+                    "UPDATE ingredients SET quantity = ? WHERE id = ? AND user_id = ?",
+                    [new_quantity, ingredient_id, user_id]
+                )
+    finally:
+        client.close()
 
 
 def use_ingredients(user_id, items):
-    conn = _connect()
-    cursor = conn.cursor()
-
+    client = _connect()
     try:
         for name, quantity, unit in items:
             remaining = quantity
-
-            cursor.execute("""
+            rs = client.execute(
+                """
                 SELECT id, quantity
                 FROM ingredients
                 WHERE user_id = ?
                 AND name = ?
                 AND unit = ?
                 ORDER BY (expiry_date = '') ASC, expiry_date ASC
-            """, (user_id, name, unit))
+                """,
+                [user_id, name, unit]
+            )
 
-            for ingredient_id, current in cursor.fetchall():
+            for row in rs.rows:
+                ingredient_id, current = row[0], row[1]
                 if remaining <= 0:
                     break
 
                 if current <= remaining:
-                    cursor.execute("""
-                        DELETE FROM ingredients
-                        WHERE id = ?
-                        AND user_id = ?
-                    """, (ingredient_id, user_id))
-
+                    client.execute(
+                        "DELETE FROM ingredients WHERE id = ? AND user_id = ?",
+                        [ingredient_id, user_id]
+                    )
                     remaining = round(remaining - current, 4)
-
                 else:
-                    cursor.execute("""
-                        UPDATE ingredients
-                        SET quantity = ?
-                        WHERE id = ?
-                        AND user_id = ?
-                    """, (round(current - remaining, 2), ingredient_id, user_id))
-
+                    client.execute(
+                        "UPDATE ingredients SET quantity = ? WHERE id = ? AND user_id = ?",
+                        [round(current - remaining, 2), ingredient_id, user_id]
+                    )
                     remaining = 0
-
-        conn.commit()
-
     finally:
-        conn.close()
+        client.close()
 
 
 # ---------------------------------------------------------------
@@ -315,128 +302,124 @@ def use_ingredients(user_id, items):
 # ---------------------------------------------------------------
 
 def add_recipe(user_id, recipe_text):
-    conn = _connect()
-    cursor = conn.cursor()
-
+    client = _connect()
     try:
-        cursor.execute("""
+        rs = client.execute(
+            """
             INSERT INTO recipes (user_id, recipe_text, created_at)
-            VALUES (?, ?, datetime('now', 'localtime'))
-        """, (user_id, recipe_text))
-
-        recipe_id = cursor.lastrowid
-        conn.commit()
-        return recipe_id
-
+            VALUES (?, ?, datetime('now', '+9 hours'))
+            """,
+            [user_id, recipe_text]
+        )
+        return rs.last_insert_rowid
     finally:
-        conn.close()
+        client.close()
 
 
 def add_feedback(user_id, recipe_id, rating):
-    conn = _connect()
-    cursor = conn.cursor()
-
+    client = _connect()
     try:
-        cursor.execute("""
+        rs = client.execute(
+            """
             INSERT INTO recipe_feedback
             (recipe_id, rating, created_at)
-            SELECT id, ?, datetime('now', 'localtime')
+            SELECT id, ?, datetime('now', '+9 hours')
             FROM recipes
             WHERE id = ?
             AND user_id = ?
-        """, (rating, recipe_id, user_id))
-
-        conn.commit()
-        return cursor.rowcount > 0
-
+            """,
+            [rating, recipe_id, user_id]
+        )
+        return rs.rows_affected > 0
     finally:
-        conn.close()
+        client.close()
 
 
 def get_recipe_feedback(user_id):
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT r.recipe_text, rf.rating
-        FROM recipes r
-        JOIN recipe_feedback rf
-            ON rf.recipe_id = r.id
-        WHERE r.user_id = ?
-        AND rf.id = (
-            SELECT rf2.id
-            FROM recipe_feedback rf2
-            WHERE rf2.recipe_id = r.id
-            ORDER BY rf2.created_at DESC, rf2.id DESC
-            LIMIT 1
+    client = _connect()
+    try:
+        rs = client.execute(
+            """
+            SELECT r.recipe_text, rf.rating
+            FROM recipes r
+            JOIN recipe_feedback rf
+                ON rf.recipe_id = r.id
+            WHERE r.user_id = ?
+            AND rf.id = (
+                SELECT rf2.id
+                FROM recipe_feedback rf2
+                WHERE rf2.recipe_id = r.id
+                ORDER BY rf2.created_at DESC, rf2.id DESC
+                LIMIT 1
+            )
+            ORDER BY rf.created_at DESC
+            """,
+            [user_id]
         )
-        ORDER BY rf.created_at DESC
-    """, (user_id,))
-
-    result = cursor.fetchall()
-    conn.close()
-    return result
+        return [tuple(row) for row in rs.rows]
+    finally:
+        client.close()
 
 
 def get_recipe_history(user_id):
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT
-            r.id,
-            r.recipe_text,
-            r.created_at,
-            (
-                SELECT rf.rating
-                FROM recipe_feedback rf
-                WHERE rf.recipe_id = r.id
-                ORDER BY rf.created_at DESC, rf.id DESC
-                LIMIT 1
-            ) AS rating
-        FROM recipes r
-        WHERE r.user_id = ?
-        ORDER BY r.id DESC
-    """, (user_id,))
-
-    result = cursor.fetchall()
-    conn.close()
-    return result
+    client = _connect()
+    try:
+        rs = client.execute(
+            """
+            SELECT
+                r.id,
+                r.recipe_text,
+                r.created_at,
+                (
+                    SELECT rf.rating
+                    FROM recipe_feedback rf
+                    WHERE rf.recipe_id = r.id
+                    ORDER BY rf.created_at DESC, rf.id DESC
+                    LIMIT 1
+                ) AS rating
+            FROM recipes r
+            WHERE r.user_id = ?
+            ORDER BY r.id DESC
+            """,
+            [user_id]
+        )
+        return [tuple(row) for row in rs.rows]
+    finally:
+        client.close()
 
 
 def get_recipe_by_id(user_id, recipe_id):
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT
-            r.id,
-            r.recipe_text,
-            r.created_at,
-            (
-                SELECT rf.rating
-                FROM recipe_feedback rf
-                WHERE rf.recipe_id = r.id
-                ORDER BY rf.created_at DESC, rf.id DESC
-                LIMIT 1
-            ) AS rating
-        FROM recipes r
-        WHERE r.id = ?
-        AND r.user_id = ?
-    """, (recipe_id, user_id))
-
-    result = cursor.fetchone()
-    conn.close()
-    return result
+    client = _connect()
+    try:
+        rs = client.execute(
+            """
+            SELECT
+                r.id,
+                r.recipe_text,
+                r.created_at,
+                (
+                    SELECT rf.rating
+                    FROM recipe_feedback rf
+                    WHERE rf.recipe_id = r.id
+                    ORDER BY rf.created_at DESC, rf.id DESC
+                    LIMIT 1
+                ) AS rating
+            FROM recipes r
+            WHERE r.id = ?
+            AND r.user_id = ?
+            """,
+            [recipe_id, user_id]
+        )
+        return tuple(rs.rows[0]) if rs.rows else None
+    finally:
+        client.close()
 
 
 def delete_recipe(user_id, recipe_id):
-    conn = _connect()
-    cursor = conn.cursor()
-
+    client = _connect()
     try:
-        # 自分のレシピに紐づく評価だけ削除
-        cursor.execute("""
+        client.execute(
+            """
             DELETE FROM recipe_feedback
             WHERE recipe_id = ?
             AND EXISTS (
@@ -445,19 +428,15 @@ def delete_recipe(user_id, recipe_id):
                 WHERE recipes.id = recipe_feedback.recipe_id
                 AND recipes.user_id = ?
             )
-        """, (recipe_id, user_id))
-
-        # 自分のレシピだけ削除
-        cursor.execute("""
-            DELETE FROM recipes
-            WHERE id = ?
-            AND user_id = ?
-        """, (recipe_id, user_id))
-
-        conn.commit()
-
+            """,
+            [recipe_id, user_id]
+        )
+        client.execute(
+            "DELETE FROM recipes WHERE id = ? AND user_id = ?",
+            [recipe_id, user_id]
+        )
     finally:
-        conn.close()
+        client.close()
 
 
 def parse_recipe(recipe_text):
@@ -466,10 +445,8 @@ def parse_recipe(recipe_text):
 
     for i, line in enumerate(lines):
         m = re.match(r"^[\s#*>\-]*料理名[\s*]*[：:][\s*]*(.*)$", line)
-
         if m:
             title = m.group(1).strip(" *#_")
-
             if title:
                 body = "\n".join(lines[:i] + lines[i + 1:]).strip()
                 return title, body
@@ -484,18 +461,20 @@ def parse_recipe(recipe_text):
 
 
 def get_recipe_titles(user_id, limit=100):
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT recipe_text
-        FROM recipes
-        WHERE user_id = ?
-        ORDER BY id DESC
-    """, (user_id,))
-
-    rows = cursor.fetchall()
-    conn.close()
+    client = _connect()
+    try:
+        rs = client.execute(
+            """
+            SELECT recipe_text
+            FROM recipes
+            WHERE user_id = ?
+            ORDER BY id DESC
+            """,
+            [user_id]
+        )
+        rows = [tuple(row) for row in rs.rows]
+    finally:
+        client.close()
 
     titles = []
     seen = set()
@@ -505,7 +484,6 @@ def get_recipe_titles(user_id, limit=100):
             continue
 
         title, _ = parse_recipe(recipe_text)
-
         if title in seen:
             continue
 
@@ -519,80 +497,75 @@ def get_recipe_titles(user_id, limit=100):
 
 
 # ---------------------------------------------------------------
-# 買い物リスト（今回はユーザー別分離の対象外）
+# 買い物リスト
 # ---------------------------------------------------------------
 
 def get_shopping_list():
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        SELECT id, name, quantity, is_checked, created_at
-        FROM shopping_list
-        ORDER BY is_checked ASC, id DESC
-    """)
-
-    result = cursor.fetchall()
-    conn.close()
-    return result
+    client = _connect()
+    try:
+        rs = client.execute(
+            """
+            SELECT id, name, quantity, is_checked, created_at
+            FROM shopping_list
+            ORDER BY is_checked ASC, id DESC
+            """
+        )
+        return [tuple(row) for row in rs.rows]
+    finally:
+        client.close()
 
 
 def add_shopping_item(name, quantity=""):
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        INSERT INTO shopping_list (name, quantity, created_at)
-        VALUES (?, ?, datetime('now', 'localtime'))
-    """, (name, quantity))
-
-    conn.commit()
-    conn.close()
+    client = _connect()
+    try:
+        client.execute(
+            """
+            INSERT INTO shopping_list (name, quantity, created_at)
+            VALUES (?, ?, datetime('now', '+9 hours'))
+            """,
+            [name, quantity]
+        )
+    finally:
+        client.close()
 
 
 def toggle_shopping_item(item_id):
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        UPDATE shopping_list
-        SET is_checked = CASE WHEN is_checked = 1 THEN 0 ELSE 1 END
-        WHERE id = ?
-    """, (item_id,))
-
-    conn.commit()
-    conn.close()
+    client = _connect()
+    try:
+        client.execute(
+            """
+            UPDATE shopping_list
+            SET is_checked = CASE WHEN is_checked = 1 THEN 0 ELSE 1 END
+            WHERE id = ?
+            """,
+            [item_id]
+        )
+    finally:
+        client.close()
 
 
 def delete_shopping_item(item_id):
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        DELETE FROM shopping_list
-        WHERE id = ?
-    """, (item_id,))
-
-    conn.commit()
-    conn.close()
+    client = _connect()
+    try:
+        client.execute(
+            "DELETE FROM shopping_list WHERE id = ?",
+            [item_id]
+        )
+    finally:
+        client.close()
 
 
 def clear_completed_shopping_items():
-    conn = _connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        DELETE FROM shopping_list
-        WHERE is_checked = 1
-    """)
-
-    conn.commit()
-    conn.close()
+    client = _connect()
+    try:
+        client.execute("DELETE FROM shopping_list WHERE is_checked = 1")
+    finally:
+        client.close()
 
 
 def create_tables():
     init_db()
-    print("テーブルを作成しました")
+    print("Tursoにテーブルを作成しました")
 
 
 if __name__ == "__main__":
