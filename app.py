@@ -16,8 +16,9 @@ from gemini import (
     extract_ingredients_from_image,
     chat_with_character,
     CHARACTER,
-    has_api_key,
-    save_api_key,
+    PERSONAS,
+    mask_secrets,
+    classify_error,
 )
 
 from database import (
@@ -55,6 +56,61 @@ def login_required():
     if "user_id" not in session:
         return redirect(url_for("login"))
     return None
+
+
+# ---------------------------------------------------------------
+# ユーザーのAPIキー（サーバーには保存しない）
+#   ・フォーム送信（/upload）   : request.form["api_key"]
+#   ・fetch（JSON）            : ヘッダー X-User-Api-Key
+#   どちらも「そのリクエストの処理中だけ」使い、保存もログ出力もしない。
+# ---------------------------------------------------------------
+
+API_KEY_HEADER = "X-User-Api-Key"
+
+# 印字可能なASCIIのみ・空白なし・20〜300文字（ヘッダーに載せられる文字だけ許可）
+_API_KEY_RE = re.compile(r"[\x21-\x7E]{20,300}")
+
+
+def get_request_api_key(from_form=False):
+    """リクエストからAPIキーを取り出す。無い・形式が不正なら空文字を返す。"""
+    if from_form:
+        raw = request.form.get("api_key")
+    else:
+        raw = request.headers.get(API_KEY_HEADER)
+
+    key = (raw or "").strip()
+
+    return key if _API_KEY_RE.fullmatch(key) else ""
+
+
+ERROR_MESSAGES = {
+    "missing_api_key": "APIキーが設定されていません。トップ画面でキーを入力してください。",
+    "invalid_api_key": "APIキーが無効のようです。トップ画面の「🔑 APIキーの設定」から入力し直してください。",
+    "quota": "APIの利用上限に達したようです。しばらく待ってからもう一度お試しください。",
+}
+
+
+def error_message(code, default):
+    return ERROR_MESSAGES.get(code, default)
+
+
+def error_status(code):
+    return {"missing_api_key": 400, "invalid_api_key": 400, "quota": 429}.get(code, 502)
+
+
+def log_error(label, e, api_key):
+    """エラーをログに出す。APIキーが含まれていても伏せ字にする。"""
+    print(f"\n[!!! エラー発生 !!!] {label}: {mask_secrets(e, api_key)}\n")
+
+
+def normalize_persona(value):
+    """知らないペルソナ名は default にする（プロンプトに任意の文字列を入れさせない）。"""
+    value = str(value or "default").strip()
+    return value if value in PERSONAS else "default"
+
+
+def json_login_required():
+    return jsonify(error="ログインしてください。", code="login_required"), 401
 
 
 # ---------------------------------------------------------------
@@ -389,25 +445,8 @@ def index():
     return render_template(
         "index.html",
         ingredients=ingredients,
-        has_api_key=has_api_key(),
-        api_key_error=request.args.get("api_key_error"),
         user_id=user_id
     )
-
-
-@app.route("/save_api_key", methods=["POST"])
-def save_api_key_route():
-    check = login_required()
-    if check:
-        return check
-
-    api_key = request.form.get("api_key", "").strip()
-
-    if not api_key:
-        return redirect(url_for("index", api_key_error=1))
-
-    save_api_key(api_key)
-    return redirect(url_for("index"))
 
 
 @app.route("/upload", methods=["POST"])
@@ -416,7 +455,10 @@ def upload():
     if check:
         return check
 
-    if not has_api_key():
+    api_key = get_request_api_key(from_form=True)
+
+    if not api_key:
+        flash(ERROR_MESSAGES["missing_api_key"], "error")
         return redirect(url_for("index"))
 
     if "image" not in request.files or request.files["image"].filename == "":
@@ -429,12 +471,20 @@ def upload():
         image_bytes = file.read()
         result_text = extract_ingredients_from_image(
             image_bytes,
-            file.mimetype
+            file.mimetype,
+            api_key=api_key
         )
         status, reason, items = parse_gemini_result(result_text)
 
-    except Exception:
-        flash("読み取りに失敗しました。時間をおいてもう一度お試しください。", "error")
+    except Exception as e:
+        log_error("画像の読み取りでエラー", e, api_key)
+        flash(
+            error_message(
+                classify_error(e),
+                "読み取りに失敗しました。時間をおいてもう一度お試しください。"
+            ),
+            "error"
+        )
         return redirect(url_for("index"))
 
     if status == "not_food":
@@ -579,26 +629,47 @@ def use():
 
 @app.route("/recipe")
 def recipe():
+    """
+    画面だけを返す。APIキーはブラウザの sessionStorage にあるため、
+    料理名の提案は画面側から /recipe/suggestions を呼んで取得する。
+    """
     check = login_required()
     if check:
         return check
 
-    if not has_api_key():
-        return redirect(url_for("index"))
+    persona = normalize_persona(request.args.get("persona"))
 
+    return render_template(
+        "recipe.html",
+        no_ingredients=not get_ingredients(session["user_id"]),
+        current_persona=persona
+    )
+
+
+@app.route("/recipe/suggestions", methods=["POST"])
+def recipe_suggestions():
+    if "user_id" not in session:
+        return json_login_required()
+
+    api_key = get_request_api_key()
+
+    if not api_key:
+        return jsonify(
+            error=ERROR_MESSAGES["missing_api_key"],
+            code="missing_api_key"
+        ), 400
+
+    data = request.get_json(silent=True) or {}
+    persona = normalize_persona(data.get("persona"))
     user_id = session["user_id"]
-    persona = request.args.get("persona", "default")
 
     ingredients = get_ingredients(user_id)
 
     if not ingredients:
-        return render_template(
-            "recipe.html",
-            suggestions=[],
-            no_ingredients=True,
-            error=None,
-            current_persona=persona
-        )
+        return jsonify(
+            error="冷蔵庫に食材が登録されていません。",
+            code="no_ingredients"
+        ), 400
 
     feedback = [
         (parse_recipe(text)[0], rating)
@@ -607,42 +678,45 @@ def recipe():
 
     past_titles = get_recipe_titles(user_id)
 
-    suggestions = []
-    error = None
-
     try:
         suggestions = get_recipe_suggestions(
             ingredients,
             feedback,
             past_titles,
-            persona=persona
+            persona=persona,
+            api_key=api_key
         )
 
     except Exception as e:
-        print(f"\n[!!! エラー発生 !!!] 料理名の生成でエラー: {e}\n")
-        error = "料理名の提案に失敗しました。もう一度お試しください。"
+        log_error("料理名の生成でエラー", e, api_key)
+        code = classify_error(e)
+        return jsonify(
+            error=error_message(
+                code,
+                "料理名の提案に失敗しました。もう一度お試しください。"
+            ),
+            code=code
+        ), error_status(code)
 
-    return render_template(
-        "recipe.html",
-        suggestions=suggestions,
-        no_ingredients=False,
-        error=error,
-        current_persona=persona
-    )
+    return jsonify(suggestions=suggestions)
 
 
 @app.route("/recipe/detail", methods=["POST"])
 def recipe_detail():
-    check = login_required()
-    if check:
-        return jsonify(error="ログインしてください。"), 401
+    if "user_id" not in session:
+        return json_login_required()
 
-    if not has_api_key():
-        return jsonify(error="APIキーが設定されていません。"), 400
+    api_key = get_request_api_key()
+
+    if not api_key:
+        return jsonify(
+            error=ERROR_MESSAGES["missing_api_key"],
+            code="missing_api_key"
+        ), 400
 
     data = request.get_json(silent=True) or {}
     name = str(data.get("name", "")).strip()
-    persona = str(data.get("persona", "default")).strip()
+    persona = normalize_persona(data.get("persona"))
 
     if not name or len(name) > 100:
         return jsonify(error="料理名が正しくありません。"), 400
@@ -651,12 +725,17 @@ def recipe_detail():
         detail = get_recipe_detail(
             name,
             get_ingredients(session["user_id"]),
-            persona=persona
+            persona=persona,
+            api_key=api_key
         )
 
     except Exception as e:
-        print(f"\n[!!! エラー発生 !!!] レシピ詳細の生成でエラー: {e}\n")
-        return jsonify(error="レシピの取得に失敗しました。"), 502
+        log_error("レシピ詳細の生成でエラー", e, api_key)
+        code = classify_error(e)
+        return jsonify(
+            error=error_message(code, "レシピの取得に失敗しました。"),
+            code=code
+        ), error_status(code)
 
     recipe_text = f"料理名：{name}\n{detail}"
 
@@ -1008,9 +1087,6 @@ def chat_page():
     if check:
         return check
 
-    if not has_api_key():
-        return redirect(url_for("index"))
-
     images, image_folder, found_files = find_character_images()
 
     print(f"[chat] 画像フォルダ: {image_folder}")
@@ -1030,12 +1106,16 @@ def chat_page():
 
 @app.route("/chat/message", methods=["POST"])
 def chat_message():
-    check = login_required()
-    if check:
-        return jsonify(error="ログインしてください。"), 401
+    if "user_id" not in session:
+        return json_login_required()
 
-    if not has_api_key():
-        return jsonify(error="APIキーが設定されていません。"), 400
+    api_key = get_request_api_key()
+
+    if not api_key:
+        return jsonify(
+            error=ERROR_MESSAGES["missing_api_key"],
+            code="missing_api_key"
+        ), 400
 
     data = request.get_json(silent=True) or {}
     message = str(data.get("message", "")).strip()
@@ -1062,21 +1142,29 @@ def chat_message():
             history,
             get_ingredients(user_id),
             feedback,
-            get_recipe_titles(user_id)
+            get_recipe_titles(user_id),
+            api_key=api_key
         )
 
     except Exception as e:
-        print(f"\n[!!! エラー発生 !!!] チャットの生成でエラー: {e}\n")
+        log_error("チャットの生成でエラー", e, api_key)
+        code = classify_error(e)
         return jsonify(
-            error="うまく返事できませんでした。もう一度お試しください。"
-        ), 502
+            error=error_message(
+                code,
+                "うまく返事できませんでした。もう一度お試しください。"
+            ),
+            code=code
+        ), error_status(code)
 
     return jsonify(result)
 
 
 if __name__ == "__main__":
+    # Flaskのデバッグ画面はエラー時にローカル変数（APIキーを含む）を表示できるため、
+    # 既定ではOFF。開発中だけ FLASK_DEBUG=1 を指定して使う。
     app.run(
         host="0.0.0.0",
         port=5000,
-        debug=True
+        debug=os.environ.get("FLASK_DEBUG") == "1"
     )
