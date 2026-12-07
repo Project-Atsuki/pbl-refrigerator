@@ -1,5 +1,4 @@
 import json
-import os
 import re
 import unicodedata
 from datetime import date
@@ -8,55 +7,60 @@ from google import genai
 from google.genai import types
 
 # ---------------------------------------------------------------
-# APIキーの管理（api.txt）
-# ---------------------------------------------------------------
-API_KEY_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "api.txt")
-
-
-def load_api_key():
-    try:
-        with open(API_KEY_FILE, "r", encoding="utf-8") as f:
-            return f.read().strip()
-    except FileNotFoundError:
-        return ""
-    except OSError:
-        return ""
-
-
-def save_api_key(api_key):
-    api_key = (api_key or "").strip()
-    with open(API_KEY_FILE, "w", encoding="utf-8") as f:
-        f.write(api_key)
-    try:
-        os.chmod(API_KEY_FILE, 0o600)
-    except OSError:
-        pass
-
-
-def has_api_key():
-    return bool(load_api_key())
-
-
-# ---------------------------------------------------------------
 # Geminiクライアント
+#   APIキーはサーバーに保存しない。リクエストごとにユーザーから受け取り、
+#   その場で genai.Client を作って使い捨てる（共有キャッシュも持たない）。
 # ---------------------------------------------------------------
-_client = None
-_client_key = None
+class MissingApiKeyError(ValueError):
+    """APIキーが渡されなかったときのエラー。"""
 
 
-def get_client():
-    global _client, _client_key
-
-    api_key = load_api_key()
+def get_client(api_key):
+    api_key = (api_key or "").strip()
 
     if not api_key:
-        raise RuntimeError("Gemini APIキーが設定されていません。")
+        raise MissingApiKeyError("Gemini APIキーが指定されていません。")
 
-    if _client is None or api_key != _client_key:
-        _client = genai.Client(api_key=api_key)
-        _client_key = api_key
+    return genai.Client(api_key=api_key)
 
-    return _client
+
+# ログや例外メッセージにAPIキーが紛れ込まないようにするための伏せ字処理
+_KEY_LIKE = re.compile(r"AIza[0-9A-Za-z_\-]{10,}|AQ\.[0-9A-Za-z_\-.]{10,}")
+
+
+def mask_secrets(text, api_key=None):
+    """文字列の中のAPIキー（と、キーらしい文字列）を *** に置き換える。"""
+    text = str(text)
+
+    if api_key:
+        text = text.replace(api_key, "***")
+
+    return _KEY_LIKE.sub("***", text)
+
+
+def classify_error(e):
+    """
+    例外を大まかな種類に分ける（画面に出すメッセージの切り替え用）。
+    戻り値: "missing_api_key" / "invalid_api_key" / "quota" / "error"
+    """
+    if isinstance(e, MissingApiKeyError):
+        return "missing_api_key"
+
+    text = str(e).lower()
+
+    if (
+        "api_key_invalid" in text
+        or "api key not valid" in text
+        or "api key expired" in text
+        or "invalid api key" in text
+    ):
+        return "invalid_api_key"
+
+    if "resource_exhausted" in text or getattr(e, "code", None) == 429:
+        return "quota"
+
+    return "error"
+
 
 # ---------------------------------------------------------------
 # ペルソナ（AIの性格）の定義
@@ -278,7 +282,7 @@ def _parse_json_list(text):
     return data
 
 
-def get_recipe_suggestions(ingredients, feedback, past_titles, persona="default"):
+def get_recipe_suggestions(ingredients, feedback, past_titles, persona="default", *, api_key):
     ingredient_text = _ingredient_text(ingredients)
 
     feedback_text = ""
@@ -334,7 +338,10 @@ missing は、冷蔵庫に無い（または「期限切れ」の）主な材料
 
     print(f"Geminiに料理名を問い合わせ中 (ペルソナ: {persona})...")
 
-    response = get_client().models.generate_content(
+    # Client を変数に保持する（1行で書くと、呼び出し中にClientが回収されて
+    # 「client has been closed」になる）
+    client = get_client(api_key)
+    response = client.models.generate_content(
         model=RECIPE_MODEL,
         contents=prompt,
         config=types.GenerateContentConfig(
@@ -376,7 +383,7 @@ missing は、冷蔵庫に無い（または「期限切れ」の）主な材料
     return suggestions
 
 
-def get_recipe_detail(dish_name, ingredients, persona="default"):
+def get_recipe_detail(dish_name, ingredients, persona="default", *, api_key):
     ingredient_text = _ingredient_text(ingredients)
     system_prompt = PERSONAS.get(persona, PERSONAS["default"])
 
@@ -409,7 +416,10 @@ def get_recipe_detail(dish_name, ingredients, persona="default"):
 
     print(f"Geminiに「{dish_name}」の詳細を問い合わせ中 (ペルソナ: {persona})...")
 
-    response = get_client().models.generate_content(
+    # Client を変数に保持する（1行で書くと、呼び出し中にClientが回収されて
+    # 「client has been closed」になる）
+    client = get_client(api_key)
+    response = client.models.generate_content(
         model=RECIPE_MODEL,
         contents=prompt
     )
@@ -465,7 +475,7 @@ def _parse_json_object(text):
     return data
 
 
-def chat_with_character(message, history, ingredients, feedback, past_titles):
+def chat_with_character(message, history, ingredients, feedback, past_titles, *, api_key):
     """
     キャラクターとして1ターン分の返答を作る。
     history: [{"role": "user" | "model", "text": "..."}, ...]（今回のmessageは含まない）
@@ -557,7 +567,10 @@ def chat_with_character(message, history, ingredients, feedback, past_titles):
 
     print("Geminiにチャットを問い合わせ中...")
 
-    response = get_client().models.generate_content(
+    # Client を変数に保持する（1行で書くと、呼び出し中にClientが回収されて
+    # 「client has been closed」になる）
+    client = get_client(api_key)
+    response = client.models.generate_content(
         model=RECIPE_MODEL,
         contents=prompt,
         config=types.GenerateContentConfig(
@@ -688,7 +701,7 @@ def chat_with_character(message, history, ingredients, feedback, past_titles):
 # ---------------------------------------------------------------
 # 画像から食材を読み取る（商品そのもの・ラベル・レシート対応）
 # ---------------------------------------------------------------
-def extract_ingredients_from_image(image_bytes, mime_type):
+def extract_ingredients_from_image(image_bytes, mime_type, *, api_key):
     """
     食材の画像から食材情報をJSON文字列で返す。
     写っているものは次のどれでもよい（混在していてもよい）。
@@ -750,7 +763,10 @@ status が "ok" 以外のときは items を空配列にし、reason に短い�
 ※読み取れない項目は "" (空文字) 、数値の項目は 0 にしてください。
 """
 
-    response = get_client().models.generate_content(
+    # Client を変数に保持する（1行で書くと、呼び出し中にClientが回収されて
+    # 「client has been closed」になる）
+    client = get_client(api_key)
+    response = client.models.generate_content(
         model="gemini-3.5-flash",
         contents=[
             types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
