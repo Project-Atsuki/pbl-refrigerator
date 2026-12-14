@@ -306,7 +306,6 @@
 </head>
 
 <body>
-    {% include "_bgm.html" %}
     <div class="container">
         <div class="topbar">
             <h1>📖 レシピ履歴</h1>
@@ -316,7 +315,21 @@
 
         <p>レシピ名をタップすると、材料と作り方を開けます。評価はAIの次のレシピ提案に使われます。</p>
 
+        <!-- 検索・絞り込み・並べ替え -->
         <form method="get" action="{{ url_for('history') }}" class="history-filter">
+
+            <label>
+                キーワード
+                <input
+                    type="search"
+                    name="q"
+                    value="{{ search_query }}"
+                    placeholder="レシピ名・材料など"
+                >
+            </label>
+
+            <button type="submit">検索</button>
+
             <label>
                 食材
                 <select name="ingredient" onchange="this.form.submit()">
@@ -338,7 +351,7 @@
                 </select>
             </label>
 
-            {% if selected_ingredient or sort != 'new' %}
+            {% if selected_ingredient or sort != 'new' or search_query %}
             <a href="{{ url_for('history') }}" class="history-reset">
                 <span class="history-reset-icon" aria-hidden="true">↺</span>
                 絞り込みをリセット
@@ -346,8 +359,14 @@
             {% endif %}
         </form>
 
-        {% if selected_ingredient %}
-        <p class="history-count">「{{ selected_ingredient }}」を使ったレシピ：{{ recipes|length }}件</p>
+        {% if search_query %}
+        <p class="history-count">
+            「{{ search_query }}」の検索結果：{{ recipes|length }}件
+        </p>
+        {% elif selected_ingredient %}
+        <p class="history-count">
+            「{{ selected_ingredient }}」を使ったレシピ：{{ recipes|length }}件
+        </p>
         {% endif %}
 
         {% for recipe in recipes %}
@@ -408,6 +427,7 @@
                             <input type="hidden" name="next" value="history">
                             <input type="hidden" name="ingredient" value="{{ selected_ingredient }}">
                             <input type="hidden" name="sort" value="{{ sort }}">
+                            <input type="hidden" name="q" value="{{ search_query }}">
                             {% for n in range(1, 6) %}
                             <button type="submit" name="rating" value="{{ n }}"
                                     aria-label="{{ n }}点"
@@ -425,6 +445,7 @@
                                   data-confirm="{{ recipe.title }}">
                                 <input type="hidden" name="ingredient" value="{{ selected_ingredient }}">
                                 <input type="hidden" name="sort" value="{{ sort }}">
+                                <input type="hidden" name="q" value="{{ search_query }}">
                                 <button type="submit" class="delete-button">削除</button>
                             </form>
                         </div>
@@ -436,7 +457,9 @@
         </div>
         {% else %}
         <div class="empty">
-            {% if selected_ingredient %}
+            {% if search_query %}
+                「{{ search_query }}」に一致するレシピはありません。
+            {% elif selected_ingredient %}
                 「{{ selected_ingredient }}」を使ったレシピはありません。
             {% else %}
                 まだ保存されたレシピがありません。<br>
@@ -513,12 +536,12 @@
                 var contentElem = document.getElementById("content-" + recipeId);
                 var text = contentElem ? contentElem.innerText : "";
 
-                // 本文から箇条書きの材料行（例: - 豚肉 150g または - 豚肉：150g）を抽出
+                // 本文から箇条書きの材料行を抽出
                 var formData = new FormData();
                 var lines = text.split("\n");
                 var inIngredients = false;
 
-                // 分数表記（½ など）を半角の「 1/2」に直してから、全角→半角に正規化する
+                // 分数表記を半角に直してから全角→半角に正規化
                 var VULGAR = { "½": " 1/2", "⅓": " 1/3", "⅔": " 2/3", "¼": " 1/4", "¾": " 3/4" };
 
                 function normalizeLine(line) {
@@ -528,7 +551,7 @@
                     return line.normalize("NFKC").replace(/\u2044/g, "/");
                 }
 
-                // 分量：整数・小数・分数（1/2）・帯分数（1 1/2、1と1/2）に対応
+                // 分量：整数・小数・分数・帯分数に対応
                 var ING_RE = /^[\s*\->・]*([^\d：:\s]+)[\s：:]*(\d+(?:\.\d+)?(?:\s*(?:と|\+|\s)\s*\d+\s*\/\s*\d+|\s*\/\s*\d+)?)\s*([^\d\s]*)/;
 
                 lines.forEach(function (rawLine) {
@@ -571,7 +594,7 @@
             });
         });
 
-        // 星評価：ページを再読み込みせず、スクロールもしないで評価を保存する
+        // 星評価：ページを再読み込みせずに評価を保存
         document.querySelectorAll(".star-form").forEach(function (form) {
             form.addEventListener("submit", function (e) {
                 e.preventDefault();
@@ -603,7 +626,7 @@
                         b.textContent = on ? "★" : "☆";
                     });
 
-                    // 「評価：…」のラベルを更新
+                    // 評価ラベルを更新
                     var item = form.closest(".history-item");
                     var label = item.querySelector(".rating-label");
                     var meta = item.querySelector(".meta-rating");
@@ -611,7 +634,7 @@
                     if (label) label.textContent = "評価：" + stars + "（押し直すと変更できます）";
                     if (meta) meta.textContent = "評価：" + stars;
 
-                    // スクロール位置の復元用に保存された値を消しておく（ページは再読み込みされないため）
+                    // スクロール位置の復元用データを消す
                     try { sessionStorage.removeItem("pbl_scroll_restore"); } catch (err) {}
                 }).catch(function () {
                     alert("評価を保存できませんでした。");
