@@ -1,0 +1,39 @@
+<!-- ===== 起動画面（スプラッシュ） =====
+     ・ブラウザのタブを開いて最初の1回だけ表示
+     ・タップ／クリック／キー操作でスキップ
+     ・JavaScriptが止まっていても、CSSだけで自動的に消えます -->
+<div class="splash" id="splash" aria-hidden="true">
+    <div class="splash-door">
+        <span class="splash-handle"></span>
+        <img class="splash-chara" src="{{ url_for('static', filename='character/happy.png') }}" alt="">
+        <p class="splash-title">冷蔵庫の食材管理</p>
+        <p class="splash-sub">エナといっしょに、おいしく使いきろう</p>
+        <div class="splash-dots"><span></span><span></span><span></span></div>
+    </div>
+</div>
+<script>
+    (function () {
+        var splash = document.getElementById("splash");
+        try {
+            var theme = localStorage.getItem("theme");
+            if (theme) document.documentElement.setAttribute("data-theme", theme);
+        } catch (e) { }
+        try {
+            if (sessionStorage.getItem("splashShown")) {
+                splash.remove();
+                return;
+            }
+            sessionStorage.setItem("splashShown", "1");
+        } catch (e) { }
+
+        function close() {
+            splash.remove();
+            document.removeEventListener("keydown", close);
+        }
+        splash.addEventListener("click", close);
+        document.addEventListener("keydown", close);
+        splash.addEventListener("animationend", function (e) {
+            if (e.target === splash) close();
+        });
+    })();
+</script>
