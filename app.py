@@ -20,6 +20,7 @@ from gemini import (
     PERSONAS,
     mask_secrets,
     classify_error,
+    today_jst,
 )
 
 from database import (
@@ -372,7 +373,7 @@ def normalize_expiry(value):
     if not value:
         return None
 
-    today = date.today()
+    today = today_jst()
 
     try:
         return datetime.strptime(value, "%Y-%m-%d").date()
@@ -559,7 +560,7 @@ def upload():
         else:
             items.extend(found)
 
-    today = date.today()
+    today = today_jst()
     registered = []
     user_id = session["user_id"]
 

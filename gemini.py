@@ -1,10 +1,21 @@
 import json
 import re
 import unicodedata
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 from google import genai
 from google.genai import types
+
+
+# 日本時間（JST）。Renderなどのサーバーは UTC で動くため、「今日」は必ずここから取る。
+# 日本は夏時間が無いので固定オフセットで十分（tzdata にも依存しない）。
+JST = timezone(timedelta(hours=9))
+
+
+def today_jst():
+    """日本時間での今日の日付。"""
+    return datetime.now(JST).date()
+
 
 # ---------------------------------------------------------------
 # Geminiクライアント
@@ -158,7 +169,7 @@ def _ingredient_text(ingredients):
 def _is_expired(expiry_date):
     """賞味期限が今日より前なら True。空欄・読み取れない場合は False。"""
     try:
-        return date.fromisoformat(str(expiry_date or "").strip()) < date.today()
+        return date.fromisoformat(str(expiry_date or "").strip()) < today_jst()
     except ValueError:
         return False
 
@@ -502,7 +513,7 @@ def chat_with_character(message, history, ingredients, feedback, past_titles, *,
 {CHARACTER_PROMPT}
 
 あなたはユーザーと会話しながら、冷蔵庫の食材で作れる料理を一緒に考えます。
-今日の日付は {date.today().isoformat()} です。
+今日の日付は {today_jst().isoformat()} です。
 
 【冷蔵庫の食材】
 {ingredient_text}
@@ -708,7 +719,7 @@ def extract_ingredients_from_image(image_bytes, mime_type, *, api_key):
       ・食品表示ラベル／シール／レシート（印字された文字を読む）
       ・食材・商品そのもの（見た目やパッケージから判断する）
     """
-    today = date.today().isoformat()
+    today = today_jst().isoformat()
 
     prompt = f"""
 あなたは優秀な画像認識アシスタントです。
