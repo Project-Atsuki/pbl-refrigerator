@@ -1,0 +1,59 @@
+<!-- ===== BGM（static/bgm.mp3 を差し替えれば曲が変わります） ===== -->
+<audio id="bgm" src="{{ url_for('static', filename='bgm.mp3') }}" loop preload="auto"></audio>
+<button type="button" id="bgm-toggle"
+    style="position:fixed; left:12px; bottom:12px; z-index:2100; width:44px; height:44px; padding:0; border:0; border-radius:50%; background:var(--panel); color:var(--ink); box-shadow:0 3px 0 var(--panel-edge); font-size:20px; cursor:pointer;"></button>
+<script>
+    (function () {
+        var audio = document.getElementById("bgm");
+        var button = document.getElementById("bgm-toggle");
+        var off = false;
+        audio.volume = 0.35;   // 音量（0〜1）
+
+        try { off = localStorage.getItem("bgm") === "off"; } catch (e) { }
+
+        // 画面を移動しても、曲の続きから流す
+        try {
+            var saved = parseFloat(sessionStorage.getItem("bgmTime"));
+            if (saved > 0) audio.currentTime = saved;
+        } catch (e) { }
+        window.addEventListener("pagehide", function () {
+            try { sessionStorage.setItem("bgmTime", audio.currentTime); } catch (e) { }
+        });
+
+        function show() {
+            button.textContent = off ? "🔇" : "🔊";
+            button.setAttribute("aria-label", off ? "BGMを流す" : "BGMを止める");
+        }
+
+        // ブラウザが自動再生を止めた場合は、次のタップやキー操作で流れる
+        function play() {
+            if (off || !audio.paused) return;
+            var result = audio.play();
+            if (result) result.catch(function () { });
+        }
+
+        button.addEventListener("click", function (e) {
+            e.stopPropagation();
+            // まだ鳴っていないときの1回目は「流す」にする
+            off = off ? false : !audio.paused;
+            try { localStorage.setItem("bgm", off ? "off" : "on"); } catch (err) { }
+            if (off) audio.pause(); else play();
+            show();
+        });
+
+        ["click", "touchend", "keydown"].forEach(function (type) {
+            document.addEventListener(type, function (e) {
+                if (e.target !== button) play();
+            });
+        });
+
+        show();
+        play();
+
+        // チャット画面では、下の入力欄に重ならない高さへ移動する
+        document.addEventListener("DOMContentLoaded", function () {
+            var bar = document.querySelector(".chat-bar");
+            if (bar) button.style.bottom = (bar.offsetHeight + 24) + "px";
+        });
+    })();
+</script>
