@@ -717,12 +717,21 @@
 
             refresh();
 
-            if (need === "invalid") {
-                openModal("保存されているキーが無効のようです。もう一度入力してください。");
-            } else if (need === "missing") {
-                openModal("この機能を使うにはAPIキーが必要です。");
-            } else if (!getKey()) {
-                openModal("");
+            function openFirstModal() {
+                if (need === "invalid") {
+                    openModal("保存されているキーが無効のようです。もう一度入力してください。");
+                } else if (need === "missing") {
+                    openModal("この機能を使うにはAPIキーが必要です。");
+                } else if (!getKey()) {
+                    openModal("");
+                }
+            }
+
+            // 起動画面が出ている間は待って、消えてからAPIキーの画面を開く
+            if (window.splashActive) {
+                document.addEventListener("splash:done", openFirstModal, { once: true });
+            } else {
+                openFirstModal();
             }
         })();
     </script>
