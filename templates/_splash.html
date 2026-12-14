@@ -5,10 +5,25 @@
 <div class="splash" id="splash" aria-hidden="true">
     <div class="splash-door">
         <span class="splash-handle"></span>
-        <img class="splash-chara" src="{{ url_for('static', filename='character/happy.png') }}" alt="">
-        <p class="splash-title">冷蔵庫の食材管理</p>
+        <!-- 飛び交う食材（絵文字を差し替えれば中身が変わります） -->
+        {% for food in ["🥕", "🍅", "🥚", "🥦", "🧀", "🐟", "🍄", "🥛"] %}
+        <span class="splash-food" style="--i: {{ loop.index0 }}"><span>{{ food }}</span></span>
+        {% endfor %}
+
+        <p class="splash-bubble">今日は何を作ろっか？</p>
+        <div class="splash-chara">
+            <div class="splash-chara-body">
+                <img class="face-first" src="{{ url_for('static', filename='character/normal.png') }}" alt="">
+                <img class="face-second" src="{{ url_for('static', filename='character/happy.png') }}" alt="">
+            </div>
+        </div>
+        <p class="splash-title">
+            {%- for letter in "冷蔵庫の食材管理" -%}
+            <span style="--i: {{ loop.index0 }}">{{ letter }}</span>
+            {%- endfor -%}
+        </p>
         <p class="splash-sub">エナといっしょに、おいしく使いきろう</p>
-        <div class="splash-dots"><span></span><span></span><span></span></div>
+        <div class="splash-bar"><span></span></div>
     </div>
 </div>
 <script>
@@ -26,9 +41,14 @@
             sessionStorage.setItem("splashShown", "1");
         } catch (e) { }
 
+        window.splashActive = true;
+
         function close() {
+            if (!window.splashActive) return;
+            window.splashActive = false;
             splash.remove();
             document.removeEventListener("keydown", close);
+            document.dispatchEvent(new Event("splash:done"));
         }
         splash.addEventListener("click", close);
         document.addEventListener("keydown", close);
