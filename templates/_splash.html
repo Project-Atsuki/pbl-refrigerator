@@ -260,7 +260,6 @@
         </p>
         <p class="splash-sub">エナといっしょに、おいしく使いきろう</p>
         <div class="splash-bar"><span></span></div>
-        <p class="splash-start">タップしてはじめる</p>
     </div>
 </div>
 <script>
@@ -279,6 +278,7 @@
         } catch (e) { }
 
         window.splashActive = true;
+     　　setTimeout(function () { if (!timer) open(); }, 5000);   // タップがなければ5秒で開く
 
         function start() {
             splash.classList.add("go");
