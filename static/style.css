@@ -977,3 +977,113 @@ button:disabled {
     padding-right: 16px;
     white-space: nowrap;
 }
+
+/* =====================================================
+   起動画面（templates/_splash.html）
+   表示時間を変えるときは、下の 2.2s（扉が開き始める時間）と
+   3s（画面が消える時間 = 開き始め + 0.8s）を一緒に変えます
+   ===================================================== */
+.splash {
+    position: fixed;
+    inset: 0;
+    z-index: 2000;
+    perspective: 1600px;
+    cursor: pointer;
+    animation: splash-end 0s linear 3s forwards;
+}
+
+.splash-door {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: var(--bg);
+    color: var(--ink);
+    text-align: center;
+    transform-origin: left center;
+    animation: splash-open 0.8s cubic-bezier(0.6, 0, 0.8, 0.4) 2.2s forwards;
+}
+
+.splash-handle {
+    position: absolute;
+    right: 22px;
+    top: 36%;
+    width: 12px;
+    height: 28%;
+    border-radius: 6px;
+    background: var(--panel);
+    box-shadow: 0 4px 0 var(--panel-edge);
+}
+
+.splash-chara {
+    width: min(62vw, 280px, 40vh);
+    height: auto;
+    animation: splash-pop 0.7s cubic-bezier(0.2, 0.9, 0.3, 1.4) both;
+}
+
+.splash-title {
+    margin: 16px 0 4px;
+    font-size: clamp(22px, 6.5vw, 32px);
+    font-weight: 800;
+    animation: splash-rise 0.5s ease-out 0.35s both;
+}
+
+.splash-sub {
+    margin: 0;
+    color: var(--ink-soft);
+    font-size: 14px;
+    animation: splash-rise 0.5s ease-out 0.55s both;
+}
+
+.splash-dots {
+    display: flex;
+    gap: 10px;
+    margin-top: 24px;
+}
+
+.splash-dots span {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: splash-dot 0.9s ease-in-out infinite;
+}
+
+.splash-dots span:nth-child(2) { animation-delay: 0.15s; }
+.splash-dots span:nth-child(3) { animation-delay: 0.3s; }
+
+@keyframes splash-pop {
+    from { opacity: 0; transform: translateY(30px) scale(0.6); }
+    to   { opacity: 1; transform: none; }
+}
+
+@keyframes splash-rise {
+    from { opacity: 0; transform: translateY(10px); }
+    to   { opacity: 1; transform: none; }
+}
+
+@keyframes splash-dot {
+    0%, 100% { transform: translateY(0); opacity: 0.4; }
+    50%      { transform: translateY(-6px); opacity: 1; }
+}
+
+@keyframes splash-open {
+    to { transform: rotateY(-100deg); }
+}
+
+@keyframes splash-end {
+    to { visibility: hidden; }
+}
+
+/* 動きを減らす設定の人には、扉や跳ねる動きをなくす */
+@media (prefers-reduced-motion: reduce) {
+    .splash { animation-delay: 1.2s; }
+    .splash-door,
+    .splash-chara,
+    .splash-title,
+    .splash-sub,
+    .splash-dots span { animation: none; }
+}
