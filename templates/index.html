@@ -376,8 +376,28 @@
             <h3 class="upload-title">カメラ・レシートから登録</h3>
             <form action="/upload" method="POST" enctype="multipart/form-data" class="upload-form" id="upload-form">
                 <input type="hidden" name="api_key" id="upload-api-key" value="">
-                <input type="file" name="image" accept="image/*" capture="environment" required>
-                <button type="submit">読み取って登録</button>
+
+                <!-- 実際に送信される入力（選んだ画像をJSでここにまとめる） -->
+                <input type="file" name="image" id="upload-files" accept="image/*" multiple hidden>
+                <!-- 追加用の入力（カメラ撮影／ギャラリー） -->
+                <input type="file" id="pick-camera" accept="image/*" capture="environment" hidden>
+                <input type="file" id="pick-gallery" accept="image/*" multiple hidden>
+
+                <div class="upload-pick">
+                    <button type="button" class="btn-secondary" id="btn-camera">📷 カメラで撮影</button>
+                    <button type="button" class="btn-secondary" id="btn-gallery">🖼 画像を選ぶ（複数可）</button>
+                </div>
+
+                <p class="upload-hint" id="upload-hint">
+                    撮影するたびに追加されます。最大 <span id="upload-max">10</span> 枚まで、まとめて読み取れます。
+                </p>
+
+                <ul class="upload-previews" id="upload-previews" aria-live="polite"></ul>
+
+                <div class="upload-submit">
+                    <button type="submit" id="upload-submit" disabled>読み取って登録</button>
+                    <button type="button" class="btn-secondary" id="upload-clear" hidden>すべて外す</button>
+                </div>
             </form>
 
         </div>
@@ -661,6 +681,13 @@
             // 画像アップロード：送信の直前にだけ、キーを hidden に入れて一緒に送る
             if (uploadForm && uploadKey) {
                 uploadForm.addEventListener("submit", function (e) {
+                    var fileInput = document.getElementById("upload-files");
+
+                    if (!fileInput || !fileInput.files.length) {
+                        e.preventDefault();
+                        return;
+                    }
+
                     var key = getKey();
 
                     if (!key) {
@@ -696,6 +723,151 @@
             } else if (!getKey()) {
                 openModal("");
             }
+        })();
+    </script>
+
+    <!-- ===== 複数枚のカメラ撮影・画像選択 ===== -->
+    <script>
+        (function () {
+            var MAX = 10;                       // サーバー側の上限と合わせる
+            var MAX_BYTES = 10 * 1024 * 1024;   // 1枚あたりの上限
+
+            var form = document.getElementById("upload-form");
+            var target = document.getElementById("upload-files");
+            var camera = document.getElementById("pick-camera");
+            var gallery = document.getElementById("pick-gallery");
+            var list = document.getElementById("upload-previews");
+            var hint = document.getElementById("upload-hint");
+            var submitBtn = document.getElementById("upload-submit");
+            var clearBtn = document.getElementById("upload-clear");
+
+            if (!form || !target) return;
+
+            document.getElementById("upload-max").textContent = MAX;
+
+            var files = [];     // { file, url }
+            var hintDefault = hint.innerHTML;
+
+            function sameFile(a, b) {
+                return a.name === b.name && a.size === b.size &&
+                    a.lastModified === b.lastModified;
+            }
+
+            // 選んだ画像を、送信される input に反映する
+            function sync() {
+                try {
+                    var dt = new DataTransfer();
+                    files.forEach(function (f) { dt.items.add(f.file); });
+                    target.files = dt.files;
+                } catch (e) { }
+            }
+
+            function setHint(msg) {
+                if (msg) {
+                    hint.textContent = msg;
+                    hint.classList.add("warn");
+                } else {
+                    hint.innerHTML = hintDefault;
+                    document.getElementById("upload-max").textContent = MAX;
+                    hint.classList.remove("warn");
+                }
+            }
+
+            function render() {
+                list.innerHTML = "";
+
+                files.forEach(function (f, i) {
+                    var li = document.createElement("li");
+
+                    var img = document.createElement("img");
+                    img.src = f.url;
+                    img.alt = (i + 1) + "枚目の画像";
+                    li.appendChild(img);
+
+                    var rm = document.createElement("button");
+                    rm.type = "button";
+                    rm.className = "upload-remove";
+                    rm.setAttribute("aria-label", (i + 1) + "枚目を外す");
+                    rm.textContent = "×";
+                    rm.addEventListener("click", function () {
+                        URL.revokeObjectURL(f.url);
+                        files.splice(files.indexOf(f), 1);
+                        setHint("");
+                        update();
+                    });
+                    li.appendChild(rm);
+
+                    list.appendChild(li);
+                });
+
+                update(true);
+            }
+
+            function update(skipRender) {
+                if (!skipRender) { render(); return; }
+
+                sync();
+
+                var n = files.length;
+                submitBtn.disabled = n === 0;
+                submitBtn.textContent = n > 1
+                    ? "読み取って登録（" + n + "枚）"
+                    : "読み取って登録";
+                clearBtn.hidden = n === 0;
+            }
+
+            function add(fileList) {
+                var skippedType = 0, skippedSize = 0, skippedMax = 0;
+
+                Array.prototype.forEach.call(fileList, function (file) {
+                    if (!/^image\//.test(file.type)) { skippedType++; return; }
+                    if (file.size > MAX_BYTES) { skippedSize++; return; }
+                    if (files.some(function (f) { return sameFile(f.file, file); })) return;
+                    if (files.length >= MAX) { skippedMax++; return; }
+
+                    files.push({ file: file, url: URL.createObjectURL(file) });
+                });
+
+                var msgs = [];
+                if (skippedMax) msgs.push("最大" + MAX + "枚までのため、" + skippedMax + "枚は追加しませんでした。");
+                if (skippedSize) msgs.push(skippedSize + "枚は10MBを超えているため追加しませんでした。");
+                if (skippedType) msgs.push(skippedType + "個は画像ではないため追加しませんでした。");
+
+                setHint(msgs.join(" "));
+                render();
+            }
+
+            document.getElementById("btn-camera").addEventListener("click", function () {
+                camera.click();
+            });
+
+            document.getElementById("btn-gallery").addEventListener("click", function () {
+                gallery.click();
+            });
+
+            [camera, gallery].forEach(function (input) {
+                input.addEventListener("change", function () {
+                    add(input.files);
+                    input.value = "";   // 同じ画像・次の撮影を続けて選べるようにする
+                });
+            });
+
+            clearBtn.addEventListener("click", function () {
+                files.forEach(function (f) { URL.revokeObjectURL(f.url); });
+                files = [];
+                setHint("");
+                render();
+            });
+
+            // 戻るボタンで復元されたときは、選択状態をリセットする
+            window.addEventListener("pageshow", function () {
+                files.forEach(function (f) { URL.revokeObjectURL(f.url); });
+                files = [];
+                setHint("");
+                render();
+            });
+
+            render();
         })();
     </script>
 

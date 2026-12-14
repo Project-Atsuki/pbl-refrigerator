@@ -247,6 +247,93 @@ input[type="file"]::file-selector-button {
     min-height: 52px;
 }
 
+/* 複数枚の撮影・選択 */
+.form-box .upload-form {
+    grid-template-columns: 1fr;
+}
+
+.upload-pick,
+.upload-submit {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px;
+}
+
+.upload-submit {
+    grid-template-columns: 1fr auto;
+}
+
+.upload-submit:has(#upload-clear[hidden]) {
+    grid-template-columns: 1fr;
+}
+
+.upload-hint {
+    margin: 0;
+    font-size: .85rem;
+    color: var(--ink-soft);
+}
+
+.upload-hint.warn {
+    color: var(--accent);
+    font-weight: 800;
+}
+
+.upload-previews {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.upload-previews:empty {
+    display: none;
+}
+
+.upload-previews li {
+    position: relative;
+    aspect-ratio: 1;
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    background: var(--surface-2);
+}
+
+.upload-previews img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.upload-form .upload-remove {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 26px;
+    min-height: 0;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    font-size: 1rem;
+    line-height: 1;
+    color: #fff;
+    background: rgba(0, 0, 0, .65);
+    cursor: pointer;
+}
+
+.upload-form button:disabled {
+    opacity: .5;
+    cursor: not-allowed;
+}
+
+@media (max-width: 480px) {
+    .upload-pick {
+        grid-template-columns: 1fr;
+    }
+}
+
 input:focus,
 select:focus {
     outline: none;
@@ -879,4 +966,14 @@ button:disabled {
 /* ログインフォーム下の案内文 */
 .container > p {
     margin: 12px 0 4px;
+}
+
+.upload-submit #upload-submit {
+    white-space: nowrap;
+}
+
+.upload-submit #upload-clear {
+    padding-left: 16px;
+    padding-right: 16px;
+    white-space: nowrap;
 }

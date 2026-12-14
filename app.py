@@ -3,6 +3,7 @@ import json
 import os
 import re
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 
 from flask import (
@@ -449,6 +450,11 @@ def index():
     )
 
 
+MAX_UPLOAD_IMAGES = 10               # 1回で読み取れる最大枚数
+MAX_IMAGE_BYTES = 10 * 1024 * 1024   # 1枚あたりの上限（10MB）
+UPLOAD_WORKERS = 4                   # 同時にGeminiへ問い合わせる数
+
+
 @app.route("/upload", methods=["POST"])
 def upload():
     check = login_required()
@@ -461,39 +467,97 @@ def upload():
         flash(ERROR_MESSAGES["missing_api_key"], "error")
         return redirect(url_for("index"))
 
-    if "image" not in request.files or request.files["image"].filename == "":
+    # 複数枚に対応（フィールド名は従来どおり "image"）
+    files = [f for f in request.files.getlist("image") if f and f.filename]
+
+    if not files:
         flash("画像が選択されていません。ファイルを選んでください。", "error")
         return redirect(url_for("index"))
 
-    file = request.files["image"]
+    notes = []
 
-    try:
-        image_bytes = file.read()
+    if len(files) > MAX_UPLOAD_IMAGES:
+        notes.append(
+            f"一度に読み取れるのは{MAX_UPLOAD_IMAGES}枚までのため、"
+            f"先頭の{MAX_UPLOAD_IMAGES}枚だけ処理しました。"
+        )
+        files = files[:MAX_UPLOAD_IMAGES]
+
+    # 画像でないファイル・大きすぎるファイルは除く
+    valid = []
+    skipped = 0
+
+    for f in files:
+        f.stream.seek(0, os.SEEK_END)
+        size = f.stream.tell()
+        f.stream.seek(0)
+
+        if not (f.mimetype or "").startswith("image/") or size > MAX_IMAGE_BYTES:
+            skipped += 1
+            continue
+
+        valid.append(f)
+
+    if skipped:
+        notes.append(
+            f"{skipped}枚は画像ではない、またはサイズが大きすぎるため除きました。"
+        )
+
+    if not valid:
+        flash("読み取れる画像がありません。10MB以下の画像を選んでください。", "error")
+        return redirect(url_for("index"))
+
+    # ファイルはリクエストスレッドで読み込んでから並列に処理する
+    # （アップロードされたファイルは別スレッドから読まない）
+    payloads = [(f.read(), f.mimetype) for f in valid]
+
+    def work(payload):
+        image_bytes, mime = payload
         result_text = extract_ingredients_from_image(
-            image_bytes,
-            file.mimetype,
-            api_key=api_key
+            image_bytes, mime, api_key=api_key
         )
-        status, reason, items = parse_gemini_result(result_text)
+        return parse_gemini_result(result_text)
 
-    except Exception as e:
-        log_error("画像の読み取りでエラー", e, api_key)
-        flash(
-            error_message(
-                classify_error(e),
-                "読み取りに失敗しました。時間をおいてもう一度お試しください。"
-            ),
-            "error"
-        )
-        return redirect(url_for("index"))
+    results = []   # 各画像の (status, reason, items) または Exception
 
-    if status == "not_food":
-        flash(NOT_FOOD_MSG, "error")
-        return redirect(url_for("index"))
+    with ThreadPoolExecutor(max_workers=UPLOAD_WORKERS) as pool:
+        futures = [pool.submit(work, p) for p in payloads]
 
-    if status == "unreadable" or not items:
-        flash(UNREADABLE_MSG, "error")
-        return redirect(url_for("index"))
+        for fut in futures:
+            try:
+                results.append(fut.result())
+            except Exception as e:
+                results.append(e)
+
+    # APIキーの問題・利用上限は、全画像に共通なので最初の1件で中止して案内する
+    for r in results:
+        if isinstance(r, Exception):
+            code = classify_error(r)
+
+            if code in ("missing_api_key", "invalid_api_key", "quota"):
+                log_error("画像の読み取りでエラー", r, api_key)
+                flash(error_message(code, ""), "error")
+                return redirect(url_for("index"))
+
+    items = []
+    not_food = 0
+    unreadable = 0
+    failed = 0
+
+    for r in results:
+        if isinstance(r, Exception):
+            log_error("画像の読み取りでエラー", r, api_key)
+            failed += 1
+            continue
+
+        status, _reason, found = r
+
+        if status == "not_food":
+            not_food += 1
+        elif status == "unreadable" or not found:
+            unreadable += 1
+        else:
+            items.extend(found)
 
     today = date.today()
     registered = []
@@ -520,16 +584,45 @@ def upload():
                 item.get("unit") or "個",
                 expiry.isoformat() if expiry else ""
             )
-            registered.append(name)
+
+            if name not in registered:
+                registered.append(name)
 
         except Exception:
             pass
 
+    total = len(valid)
+
     if registered:
         flash(
-            f"読み取り成功：{'、'.join(registered)} を登録しました。",
+            f"読み取り成功（{total}枚）：{'、'.join(registered)} を登録しました。",
             "success"
         )
+
+        problems = []
+        if not_food:
+            problems.append(f"食品ではない画像 {not_food}枚")
+        if unreadable:
+            problems.append(f"読み取れなかった画像 {unreadable}枚")
+        if failed:
+            problems.append(f"エラーになった画像 {failed}枚")
+
+        if problems:
+            flash("、".join(problems) + "は登録していません。", "warning")
+
+    else:
+        # 1枚も登録できなかった場合は、原因をまとめて伝える
+        if failed and not (not_food or unreadable):
+            flash("読み取りに失敗しました。時間をおいてもう一度お試しください。", "error")
+        elif total == 1 and not_food:
+            flash(NOT_FOOD_MSG, "error")
+        elif not_food and not unreadable and not failed:
+            flash(NOT_FOOD_MSG, "error")
+        else:
+            flash(UNREADABLE_MSG, "error")
+
+    for n in notes:
+        flash(n, "warning")
 
     return redirect(url_for("index"))
 
