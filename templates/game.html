@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+    <title>エナの食材キャッチ</title>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@400;500;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link rel="icon" href="{{ url_for('static', filename='favicon.png') }}">
+
+    <script>
+        (function () {
+            try {
+                var theme = localStorage.getItem("theme");
+                if (theme) {
+                    document.documentElement.setAttribute("data-theme", theme);
+                }
+            } catch (e) {}
+        })();
+    </script>
+
+    <style>
+        [hidden] { display: none !important; }
+
+        .game-wrap {
+            position: relative;
+            width: 100%;
+            max-width: 420px;
+            margin: 0 auto;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        .game-hud {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 6px 4px 10px;
+            font-weight: 800;
+            color: var(--ink);
+        }
+
+        .game-hud .hud-lives { letter-spacing: 2px; }
+
+        .game-board {
+            position: relative;
+            background: var(--surface);
+            border-radius: var(--radius);
+            box-shadow: var(--shadow);
+            overflow: hidden;
+        }
+
+        #game-canvas {
+            display: block;
+            width: 100%;
+            height: auto;
+            aspect-ratio: 360 / 560;
+            touch-action: none;
+        }
+
+        .game-bubble {
+            position: absolute;
+            left: 50%;
+            top: 14px;
+            transform: translateX(-50%);
+            max-width: 90%;
+            padding: 8px 14px;
+            border-radius: 18px;
+            background: var(--panel);
+            color: var(--ink);
+            box-shadow: 0 3px 0 var(--panel-edge);
+            font-size: .95rem;
+            font-weight: 500;
+            text-align: center;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity .2s;
+        }
+
+        .game-bubble.show { opacity: 1; }
+
+        .game-overlay {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            padding: 24px;
+            text-align: center;
+            background: rgba(255, 251, 240, .88);
+            color: var(--ink);
+        }
+
+        :root[data-theme="dark"] .game-overlay { background: rgba(13, 29, 27, .88); }
+
+        @media (prefers-color-scheme: dark) {
+            :root:not([data-theme="light"]) .game-overlay { background: rgba(13, 29, 27, .88); }
+        }
+
+        .game-overlay h2 { margin: 0; font-size: 1.5rem; }
+        .game-overlay p { margin: 0; line-height: 1.7; font-size: .95rem; }
+        .game-overlay .game-score { font-size: 2rem; font-weight: 800; color: var(--accent); }
+        .game-overlay img { width: 120px; height: 120px; object-fit: contain; }
+
+        .game-hint {
+            margin: 10px 4px 0;
+            font-size: .85rem;
+            color: var(--ink-soft);
+            text-align: center;
+        }
+    </style>
+</head>
+<body>
+    {% include "_bgm.html" %}
+    <div class="container">
+        <div class="topbar">
+            <h1>🥕 エナの食材キャッチ</h1>
+            <button type="button" class="theme-toggle" id="theme-toggle"
+                    aria-label="ライト/ダークモードを切り替え">🌓</button>
+        </div>
+
+        <div class="game-wrap">
+            <div class="game-hud">
+                <div>スコア <span id="hud-score">0</span></div>
+                <div class="hud-lives" id="hud-lives" aria-label="残りライフ"></div>
+                <div>ベスト <span id="hud-best">0</span></div>
+            </div>
+
+            <div class="game-board">
+                <canvas id="game-canvas" width="360" height="560"></canvas>
+                <div class="game-bubble" id="game-bubble"></div>
+
+                <div class="game-overlay" id="game-overlay">
+                    <img id="overlay-face" src="{{ url_for('static', filename='character/happy.png') }}" alt="エナ">
+                    <h2 id="overlay-title">エナの食材キャッチ</h2>
+                    <p id="overlay-text">落ちてくる食材をキャッチしてね！<br>期限切れ（🦠）は避けてねっ。</p>
+                    <div class="game-score" id="overlay-score" hidden></div>
+                    <button type="button" id="game-start">スタート</button>
+                </div>
+            </div>
+
+            <p class="game-hint">左右にドラッグ、または ← → キー / A D キーで動かせるよ</p>
+        </div>
+
+        <div class="page-actions" style="text-align:center; margin-top:16px;">
+            <a href="{{ url_for('chat_page') }}">
+                <button type="button" class="btn-secondary">💬 エナのところに戻る</button>
+            </a>
+        </div>
+    </div>
+
+    <script>
+        (function () {
+            // ---------- テーマ切り替え（他の画面と同じ） ----------
+            var themeBtn = document.getElementById("theme-toggle");
+            if (themeBtn) {
+                themeBtn.addEventListener("click", function () {
+                    var root = document.documentElement;
+                    var cur = root.getAttribute("data-theme");
+                    var dark = cur ? cur === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches;
+                    var next = dark ? "light" : "dark";
+                    root.setAttribute("data-theme", next);
+                    try { localStorage.setItem("theme", next); } catch (e) {}
+                });
+            }
+
+            // ---------- 設定 ----------
+            var W = 360, H = 560;
+            var ENA_SIZE = 120;
+            var GROUND = H - 8;
+            var MAX_LIVES = 3;
+            var GOOD = ["🥕", "🍅", "🥚", "🥛", "🥬", "🧀", "🍖", "🐟", "🍎", "🧅", "🥔", "🍄"];
+            var BAD = ["🦠", "🦠", "🦠"];
+            var LINES = {
+                good: ["ナイスキャッチだよっ！", "おいしそうっ！", "いい調子だよっ！", "食材さんたち、ありがとっ！"],
+                bad: ["それ、期限切れだよっ…！", "うぅ、あぶなかった…", "それは食べちゃだめっ！"],
+                star: ["わあっ、ピカピカの食材だっ！", "ボーナスだよっ！"],
+                heart: ["元気が出たよっ！"],
+                over: ["ふぅ…ちょっと休憩しよっ"],
+                combo: ["その調子っ！", "コンボ、すごいよっ！"]
+            };
+
+            var canvas = document.getElementById("game-canvas");
+            var ctx = canvas.getContext("2d");
+            var dpr = Math.min(window.devicePixelRatio || 1, 3);
+            canvas.width = W * dpr;
+            canvas.height = H * dpr;
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+            var scoreEl = document.getElementById("hud-score");
+            var bestEl = document.getElementById("hud-best");
+            var livesEl = document.getElementById("hud-lives");
+            var bubbleEl = document.getElementById("game-bubble");
+            var overlay = document.getElementById("game-overlay");
+            var overlayTitle = document.getElementById("overlay-title");
+            var overlayText = document.getElementById("overlay-text");
+            var overlayScore = document.getElementById("overlay-score");
+            var overlayFace = document.getElementById("overlay-face");
+            var startBtn = document.getElementById("game-start");
+
+            // ---------- エナの表情画像 ----------
+            var FACE_BASE = {{ url_for('static', filename='character/') | tojson }};
+            var faces = {};
+            ["normal", "happy", "thinking", "surprised", "troubled"].forEach(function (name) {
+                var img = new Image();
+                img.onload = function () { faces[name] = img; };
+                img.src = FACE_BASE + name + ".png";
+            });
+
+            // ---------- ベストスコア（保存できない環境でも動く） ----------
+            var best = 0;
+            try { best = parseInt(localStorage.getItem("ena_game_best"), 10) || 0; } catch (e) {}
+            bestEl.textContent = best;
+
+            // ---------- 状態 ----------
+            var state = "ready";   // ready / playing / over
+            var score, lives, combo, elapsed, spawnTimer, items, particles;
+            var ena = { x: W / 2, target: W / 2, face: "normal", faceUntil: 0 };
+            var keys = { left: false, right: false };
+            var bubbleTimer = null;
+            var last = 0;
+            var rafId = null;
+
+            function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+            function say(text, ms) {
+                bubbleEl.textContent = text;
+                bubbleEl.classList.add("show");
+                clearTimeout(bubbleTimer);
+                bubbleTimer = setTimeout(function () { bubbleEl.classList.remove("show"); }, ms || 1400);
+            }
+
+            function setFace(name, ms) {
+                ena.face = name;
+                ena.faceUntil = performance.now() + (ms || 600);
+            }
+
+            function renderLives() {
+                var s = "";
+                for (var i = 0; i < MAX_LIVES; i++) s += i < lives ? "💗" : "🤍";
+                livesEl.textContent = s;
+            }
+
+            function reset() {
+                score = 0;
+                lives = MAX_LIVES;
+                combo = 0;
+                elapsed = 0;
+                spawnTimer = 0.4;
+                items = [];
+                particles = [];
+                ena.x = ena.target = W / 2;
+                ena.face = "normal";
+                scoreEl.textContent = 0;
+                renderLives();
+            }
+
+            // ---------- 出現 ----------
+            function difficulty() {
+                return Math.min(elapsed / 60, 1);   // 0〜1（60秒で最大）
+            }
+
+            function spawn() {
+                var d = difficulty();
+                var r = Math.random();
+                var type = "good";
+                var emoji = pick(GOOD);
+
+                if (r < 0.04) { type = "star"; emoji = "⭐"; }
+                else if (r < 0.07 && lives < MAX_LIVES) { type = "heart"; emoji = "💗"; }
+                else if (r < 0.07 + 0.2 + 0.18 * d) { type = "bad"; emoji = pick(BAD); }
+
+                items.push({
+                    x: 24 + Math.random() * (W - 48),
+                    y: -30,
+                    vy: 110 + 150 * d + Math.random() * 50,
+                    rot: Math.random() * 6,
+                    vr: (Math.random() - 0.5) * 3,
+                    type: type,
+                    emoji: emoji
+                });
+            }
+
+            function burst(x, y, color) {
+                for (var i = 0; i < 8; i++) {
+                    var a = Math.random() * Math.PI * 2;
+                    var sp = 60 + Math.random() * 100;
+                    particles.push({ x: x, y: y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 40, life: 0.5, color: color });
+                }
+            }
+
+            // ---------- 更新 ----------
+            function update(dt) {
+                var now = performance.now();
+                elapsed += dt;
+
+                // 移動
+                var speed = 380;
+                if (keys.left) ena.target = Math.max(ENA_SIZE / 3, ena.x - speed * dt * 2);
+                if (keys.right) ena.target = Math.min(W - ENA_SIZE / 3, ena.x + speed * dt * 2);
+                ena.x += (ena.target - ena.x) * Math.min(1, dt * 18);
+
+                if (now > ena.faceUntil) ena.face = "normal";
+
+                // 出現
+                spawnTimer -= dt;
+                if (spawnTimer <= 0) {
+                    spawn();
+                    spawnTimer = 0.85 - 0.5 * difficulty() + Math.random() * 0.25;
+                }
+
+                // 食材
+                for (var i = items.length - 1; i >= 0; i--) {
+                    var it = items[i];
+                    it.y += it.vy * dt;
+                    it.rot += it.vr * dt;
+
+                    var catchTop = GROUND - ENA_SIZE * 0.85;
+                    var catchBottom = GROUND - ENA_SIZE * 0.25;
+                    var caught = it.y > catchTop && it.y < catchBottom &&
+                        Math.abs(it.x - ena.x) < ENA_SIZE * 0.42;
+
+                    if (caught) {
+                        items.splice(i, 1);
+                        onCatch(it);
+                        if (state !== "playing") return;
+                        continue;
+                    }
+
+                    if (it.y > H + 30) {
+                        items.splice(i, 1);
+                        if (it.type === "good") combo = 0;   // 取り逃がすとコンボが切れる
+                    }
+                }
+
+                // パーティクル
+                for (var j = particles.length - 1; j >= 0; j--) {
+                    var p = particles[j];
+                    p.life -= dt;
+                    p.x += p.vx * dt;
+                    p.y += p.vy * dt;
+                    p.vy += 300 * dt;
+                    if (p.life <= 0) particles.splice(j, 1);
+                }
+            }
+
+            function onCatch(it) {
+                if (it.type === "bad") {
+                    lives--;
+                    combo = 0;
+                    renderLives();
+                    setFace("troubled", 900);
+                    burst(it.x, it.y, "#7a9a3a");
+                    say(pick(LINES.bad));
+                    if (lives <= 0) gameOver();
+                    return;
+                }
+
+                if (it.type === "heart") {
+                    lives = Math.min(MAX_LIVES, lives + 1);
+                    renderLives();
+                    setFace("happy", 800);
+                    burst(it.x, it.y, "#e05a7a");
+                    say(pick(LINES.heart));
+                    return;
+                }
+
+                combo++;
+                var bonusCombo = Math.min(Math.floor(combo / 5), 5);
+                var gain = it.type === "star" ? 10 : 1 + bonusCombo;
+                score += gain;
+                scoreEl.textContent = score;
+
+                if (it.type === "star") {
+                    setFace("surprised", 900);
+                    burst(it.x, it.y, "#f2b705");
+                    say(pick(LINES.star));
+                } else {
+                    setFace("happy", 450);
+                    burst(it.x, it.y, "#3fae8c");
+                    if (combo > 0 && combo % 10 === 0) say(pick(LINES.combo) + " " + combo + "コンボ！");
+                    else if (Math.random() < 0.08) say(pick(LINES.good));
+                }
+            }
+
+            // ---------- 描画 ----------
+            function cssVar(name, fallback) {
+                var v = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+                return v || fallback;
+            }
+
+            function draw() {
+                ctx.clearRect(0, 0, W, H);
+
+                // 背景（冷蔵庫の棚っぽく）
+                ctx.fillStyle = cssVar("--surface-2", "#f3efe2");
+                ctx.fillRect(0, 0, W, H);
+                ctx.fillStyle = cssVar("--line", "#d3e6dc");
+                for (var y = 140; y < H; y += 140) ctx.fillRect(0, y, W, 6);
+
+                // 食材
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+                ctx.font = "34px 'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji',sans-serif";
+
+                items.forEach(function (it) {
+                    ctx.save();
+                    ctx.translate(it.x, it.y);
+                    ctx.rotate(Math.sin(it.rot) * 0.35);
+                    if (it.type === "bad") {
+                        ctx.shadowColor = "rgba(122,154,58,.9)";
+                        ctx.shadowBlur = 14;
+                    } else if (it.type === "star") {
+                        ctx.shadowColor = "rgba(242,183,5,.95)";
+                        ctx.shadowBlur = 16;
+                    }
+                    ctx.fillText(it.emoji, 0, 0);
+                    ctx.restore();
+                });
+
+                // エナ
+                var img = faces[ena.face] || faces.normal;
+                var bob = Math.sin(performance.now() / 160) * 2;
+
+                if (img) {
+                    ctx.drawImage(img, ena.x - ENA_SIZE / 2, GROUND - ENA_SIZE + bob, ENA_SIZE, ENA_SIZE);
+                } else {
+                    ctx.font = "64px sans-serif";
+                    ctx.fillText("🧚", ena.x, GROUND - 40 + bob);
+                }
+
+                // パーティクル
+                particles.forEach(function (p) {
+                    ctx.globalAlpha = Math.max(0, p.life * 2);
+                    ctx.fillStyle = p.color;
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+                    ctx.fill();
+                });
+                ctx.globalAlpha = 1;
+
+                // コンボ表示
+                if (state === "playing" && combo >= 5) {
+                    ctx.font = "800 18px 'M PLUS Rounded 1c', sans-serif";
+                    ctx.fillStyle = cssVar("--accent", "#c94f37");
+                    ctx.textAlign = "right";
+                    ctx.fillText(combo + " COMBO", W - 12, H - 16);
+                }
+            }
+
+            function loop(ts) {
+                var dt = Math.min((ts - last) / 1000, 0.05);
+                last = ts;
+
+                if (state === "playing") update(dt);
+                draw();
+
+                rafId = requestAnimationFrame(loop);
+            }
+
+            // ---------- 開始・終了 ----------
+            function start() {
+                reset();
+                state = "playing";
+                overlay.hidden = true;
+                bubbleEl.classList.remove("show");
+                say("いくよっ！", 900);
+            }
+
+            function gameOver() {
+                state = "over";
+                var newBest = score > best;
+
+                if (newBest) {
+                    best = score;
+                    bestEl.textContent = best;
+                    try { localStorage.setItem("ena_game_best", String(best)); } catch (e) {}
+                }
+
+                setFace("troubled", 100000);
+                overlayFace.src = FACE_BASE + (newBest ? "happy" : "troubled") + ".png";
+                overlayTitle.textContent = newBest ? "ベスト更新だよっ！" : "ゲームオーバー";
+                overlayText.textContent = newBest ? "すごいっ、新記録だよっ！" : pick(LINES.over);
+                overlayScore.textContent = score + " 点";
+                overlayScore.hidden = false;
+                startBtn.textContent = "もう一回";
+                overlay.hidden = false;
+            }
+
+            startBtn.addEventListener("click", start);
+
+            // ---------- 操作 ----------
+            function pointerToX(e) {
+                var rect = canvas.getBoundingClientRect();
+                var x = (e.clientX - rect.left) / rect.width * W;
+                return Math.max(ENA_SIZE / 3, Math.min(W - ENA_SIZE / 3, x));
+            }
+
+            canvas.addEventListener("pointerdown", function (e) {
+                ena.target = pointerToX(e);
+                try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+            });
+
+            canvas.addEventListener("pointermove", function (e) {
+                if (e.pointerType === "mouse" || e.buttons) ena.target = pointerToX(e);
+            });
+
+            window.addEventListener("keydown", function (e) {
+                if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") { keys.left = true; e.preventDefault(); }
+                if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") { keys.right = true; e.preventDefault(); }
+                if (e.key === "Enter" && state !== "playing" && !overlay.hidden) start();
+            });
+
+            window.addEventListener("keyup", function (e) {
+                if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") keys.left = false;
+                if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") keys.right = false;
+            });
+
+            // タブが裏に回ったら一時停止代わりに時間を進めない
+            document.addEventListener("visibilitychange", function () {
+                last = performance.now();
+            });
+
+            reset();
+            rafId = requestAnimationFrame(function (ts) { last = ts; loop(ts); });
+        })();
+    </script>
+</body>
+</html>

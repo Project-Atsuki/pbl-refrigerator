@@ -1087,5 +1087,24 @@
             addMessage("bot", GREETING);
         })();
     </script>
+    <script>
+        // 隠し要素：エナの顔を3秒以内に5回タップするとミニゲームへ
+        (function () {
+            var wrap = document.getElementById("face-wrap");
+            if (!wrap) return;
+
+            var taps = [];
+
+            wrap.addEventListener("click", function () {
+                var now = Date.now();
+                taps.push(now);
+                taps = taps.filter(function (t) { return now - t < 3000; });
+
+                if (taps.length >= 5) {
+                    location.href = {{ url_for('game') | tojson }};
+                }
+            });
+        })();
+    </script>
 </body>
 </html>
