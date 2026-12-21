@@ -1086,6 +1086,16 @@ def chat_page():
     )
 
 
+@app.route("/game")
+def game():
+    """隠しミニゲーム。チャット画面のエナを5回タップすると入れる（どこにもリンクは置かない）。"""
+    check = login_required()
+    if check:
+        return check
+
+    return render_template("game.html")
+
+
 @app.route("/chat/message", methods=["POST"])
 def chat_message():
     check = login_required_json()
