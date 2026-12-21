@@ -16,8 +16,9 @@ from gemini import (
     extract_ingredients_from_image,
     chat_with_character,
     CHARACTER,
-    has_api_key,
-    save_api_key,
+    classify_error,
+    mask_secrets,
+    today_jst,
 )
 
 from database import (
@@ -55,6 +56,53 @@ def login_required():
     if "user_id" not in session:
         return redirect(url_for("login"))
     return None
+
+
+def login_required_json():
+    """fetch用：未ログインなら、画面遷移ではなくJSONで知らせる。"""
+    if "user_id" not in session:
+        return jsonify(
+            error="ログインしてください。",
+            code="login_required"
+        ), 401
+    return None
+
+
+# ---------------------------------------------------------------
+# Gemini APIキー
+#   キーはサーバーに保存しない。ブラウザの sessionStorage から、
+#   AIを使うリクエストのたびに受け取り、その場で使い捨てる。
+#     fetch：ヘッダー X-User-Api-Key
+#     フォーム（画像アップロード）：hidden の api_key
+# ---------------------------------------------------------------
+
+def get_request_api_key():
+    key = request.headers.get("X-User-Api-Key") or request.form.get("api_key") or ""
+    return key.strip()
+
+
+def api_error_json(e, api_key, fallback):
+    """Geminiの例外を、画面に出すJSONエラーへ変換する（キーは伏せ字にしてログ出力）。"""
+    print(f"\n[!!! エラー発生 !!!] {fallback} {mask_secrets(e, api_key)}\n")
+
+    code = classify_error(e)
+
+    if code == "missing_api_key":
+        return jsonify(error="APIキーが設定されていません。", code=code), 400
+
+    if code == "invalid_api_key":
+        return jsonify(
+            error="APIキーが正しくないか、期限切れです。設定し直してください。",
+            code=code
+        ), 400
+
+    if code == "quota":
+        return jsonify(
+            error="AIの利用上限に達しました。時間をおいてもう一度お試しください。",
+            code=code
+        ), 429
+
+    return jsonify(error=fallback, code=code), 502
 
 
 # ---------------------------------------------------------------
@@ -315,7 +363,7 @@ def normalize_expiry(value):
     if not value:
         return None
 
-    today = date.today()
+    today = today_jst()
 
     try:
         return datetime.strptime(value, "%Y-%m-%d").date()
@@ -389,25 +437,8 @@ def index():
     return render_template(
         "index.html",
         ingredients=ingredients,
-        has_api_key=has_api_key(),
-        api_key_error=request.args.get("api_key_error"),
         user_id=user_id
     )
-
-
-@app.route("/save_api_key", methods=["POST"])
-def save_api_key_route():
-    check = login_required()
-    if check:
-        return check
-
-    api_key = request.form.get("api_key", "").strip()
-
-    if not api_key:
-        return redirect(url_for("index", api_key_error=1))
-
-    save_api_key(api_key)
-    return redirect(url_for("index"))
 
 
 @app.route("/upload", methods=["POST"])
@@ -416,70 +447,94 @@ def upload():
     if check:
         return check
 
-    if not has_api_key():
+    api_key = get_request_api_key()
+
+    if not api_key:
+        flash("画像の読み取りにはAPIキーが必要です。メニューからAPIキーを設定してください。", "error")
         return redirect(url_for("index"))
 
-    if "image" not in request.files or request.files["image"].filename == "":
+    files = [f for f in request.files.getlist("image") if f.filename]
+
+    if not files:
         flash("画像が選択されていません。ファイルを選んでください。", "error")
         return redirect(url_for("index"))
 
-    file = request.files["image"]
-
-    try:
-        image_bytes = file.read()
-        result_text = extract_ingredients_from_image(
-            image_bytes,
-            file.mimetype
-        )
-        status, reason, items = parse_gemini_result(result_text)
-
-    except Exception:
-        flash("読み取りに失敗しました。時間をおいてもう一度お試しください。", "error")
-        return redirect(url_for("index"))
-
-    if status == "not_food":
-        flash(NOT_FOOD_MSG, "error")
-        return redirect(url_for("index"))
-
-    if status == "unreadable" or not items:
-        flash(UNREADABLE_MSG, "error")
-        return redirect(url_for("index"))
-
-    today = date.today()
-    registered = []
+    today = today_jst()
     user_id = session["user_id"]
+    registered = []
+    not_food = False
+    unreadable = False
+    failed = False
+    key_problem = None
 
-    for item in items:
-        name = (item.get("name") or "").strip() or "名称不明"
-
+    for file in files:
         try:
-            qty = int(item.get("quantity", 1))
-        except (ValueError, TypeError):
-            qty = 1
+            image_bytes = file.read()
+            result_text = extract_ingredients_from_image(
+                image_bytes,
+                file.mimetype,
+                api_key=api_key
+            )
+            status, reason, items = parse_gemini_result(result_text)
 
-        expiry = normalize_expiry(item.get("expiry_date"))
+        except Exception as e:
+            print(f"\n[!!! エラー発生 !!!] 画像の読み取りでエラー: {mask_secrets(e, api_key)}\n")
+            code = classify_error(e)
 
-        if expiry is not None and expiry < today:
+            if code in ("missing_api_key", "invalid_api_key"):
+                key_problem = code
+                break
+
+            failed = True
             continue
 
-        try:
-            add_ingredient(
-                user_id,
-                name,
-                qty,
-                item.get("unit") or "個",
-                expiry.isoformat() if expiry else ""
-            )
-            registered.append(name)
+        if status == "not_food":
+            not_food = True
+            continue
 
-        except Exception:
-            pass
+        if status == "unreadable" or not items:
+            unreadable = True
+            continue
 
-    if registered:
+        for item in items:
+            name = (item.get("name") or "").strip() or "名称不明"
+
+            try:
+                qty = int(item.get("quantity", 1))
+            except (ValueError, TypeError):
+                qty = 1
+
+            expiry = normalize_expiry(item.get("expiry_date"))
+
+            if expiry is not None and expiry < today:
+                continue
+
+            try:
+                add_ingredient(
+                    user_id,
+                    name,
+                    qty,
+                    item.get("unit") or "個",
+                    expiry.isoformat() if expiry else ""
+                )
+                registered.append(name)
+
+            except Exception:
+                pass
+
+    if key_problem:
+        flash("APIキーが正しくないか、期限切れです。メニューから設定し直してください。", "error")
+    elif registered:
         flash(
             f"読み取り成功：{'、'.join(registered)} を登録しました。",
             "success"
         )
+    elif not_food:
+        flash(NOT_FOOD_MSG, "error")
+    elif unreadable:
+        flash(UNREADABLE_MSG, "error")
+    elif failed:
+        flash("読み取りに失敗しました。時間をおいてもう一度お試しください。", "error")
 
     return redirect(url_for("index"))
 
@@ -579,66 +634,72 @@ def use():
 
 @app.route("/recipe")
 def recipe():
+    """ページの枠だけ返す。料理名の提案は、ブラウザが /recipe/suggestions にキー付きで取りに来る。"""
     check = login_required()
     if check:
         return check
 
-    if not has_api_key():
-        return redirect(url_for("index"))
-
-    user_id = session["user_id"]
     persona = request.args.get("persona", "default")
+
+    return render_template(
+        "recipe.html",
+        suggestions=[],
+        no_ingredients=not get_ingredients(session["user_id"]),
+        error=None,
+        current_persona=persona
+    )
+
+
+@app.route("/recipe/suggestions", methods=["POST"])
+def recipe_suggestions():
+    check = login_required_json()
+    if check:
+        return check
+
+    api_key = get_request_api_key()
+
+    if not api_key:
+        return jsonify(error="APIキーが設定されていません。", code="missing_api_key"), 400
+
+    data = request.get_json(silent=True) or {}
+    persona = str(data.get("persona", "default")).strip()
+    user_id = session["user_id"]
 
     ingredients = get_ingredients(user_id)
 
     if not ingredients:
-        return render_template(
-            "recipe.html",
-            suggestions=[],
-            no_ingredients=True,
-            error=None,
-            current_persona=persona
-        )
+        return jsonify(error="冷蔵庫に食材がありません。", code="no_ingredients"), 400
 
     feedback = [
         (parse_recipe(text)[0], rating)
         for text, rating in get_recipe_feedback(user_id)
     ]
 
-    past_titles = get_recipe_titles(user_id)
-
-    suggestions = []
-    error = None
-
     try:
         suggestions = get_recipe_suggestions(
             ingredients,
             feedback,
-            past_titles,
-            persona=persona
+            get_recipe_titles(user_id),
+            persona=persona,
+            api_key=api_key
         )
 
     except Exception as e:
-        print(f"\n[!!! エラー発生 !!!] 料理名の生成でエラー: {e}\n")
-        error = "料理名の提案に失敗しました。もう一度お試しください。"
+        return api_error_json(e, api_key, "料理名の提案に失敗しました。もう一度お試しください。")
 
-    return render_template(
-        "recipe.html",
-        suggestions=suggestions,
-        no_ingredients=False,
-        error=error,
-        current_persona=persona
-    )
+    return jsonify(suggestions=suggestions)
 
 
 @app.route("/recipe/detail", methods=["POST"])
 def recipe_detail():
-    check = login_required()
+    check = login_required_json()
     if check:
-        return jsonify(error="ログインしてください。"), 401
+        return check
 
-    if not has_api_key():
-        return jsonify(error="APIキーが設定されていません。"), 400
+    api_key = get_request_api_key()
+
+    if not api_key:
+        return jsonify(error="APIキーが設定されていません。", code="missing_api_key"), 400
 
     data = request.get_json(silent=True) or {}
     name = str(data.get("name", "")).strip()
@@ -651,12 +712,12 @@ def recipe_detail():
         detail = get_recipe_detail(
             name,
             get_ingredients(session["user_id"]),
-            persona=persona
+            persona=persona,
+            api_key=api_key
         )
 
     except Exception as e:
-        print(f"\n[!!! エラー発生 !!!] レシピ詳細の生成でエラー: {e}\n")
-        return jsonify(error="レシピの取得に失敗しました。"), 502
+        return api_error_json(e, api_key, "レシピの取得に失敗しました。")
 
     recipe_text = f"料理名：{name}\n{detail}"
 
@@ -1008,9 +1069,6 @@ def chat_page():
     if check:
         return check
 
-    if not has_api_key():
-        return redirect(url_for("index"))
-
     images, image_folder, found_files = find_character_images()
 
     print(f"[chat] 画像フォルダ: {image_folder}")
@@ -1030,12 +1088,14 @@ def chat_page():
 
 @app.route("/chat/message", methods=["POST"])
 def chat_message():
-    check = login_required()
+    check = login_required_json()
     if check:
-        return jsonify(error="ログインしてください。"), 401
+        return check
 
-    if not has_api_key():
-        return jsonify(error="APIキーが設定されていません。"), 400
+    api_key = get_request_api_key()
+
+    if not api_key:
+        return jsonify(error="APIキーが設定されていません。", code="missing_api_key"), 400
 
     data = request.get_json(silent=True) or {}
     message = str(data.get("message", "")).strip()
@@ -1062,14 +1122,12 @@ def chat_message():
             history,
             get_ingredients(user_id),
             feedback,
-            get_recipe_titles(user_id)
+            get_recipe_titles(user_id),
+            api_key=api_key
         )
 
     except Exception as e:
-        print(f"\n[!!! エラー発生 !!!] チャットの生成でエラー: {e}\n")
-        return jsonify(
-            error="うまく返事できませんでした。もう一度お試しください。"
-        ), 502
+        return api_error_json(e, api_key, "うまく返事できませんでした。もう一度お試しください。")
 
     return jsonify(result)
 
